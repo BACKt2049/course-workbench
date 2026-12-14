@@ -1,10 +1,14 @@
 # Run from a fresh PowerShell. Only build/windows and dist are used for output.
-param([string]$Compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")
+param(
+    [string]$Compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+    [string]$PythonExe = ""
+)
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 Set-Location -LiteralPath $root
-$py = (Resolve-Path ".venv\Scripts\python.exe").Path
+$py = if ($PythonExe) { (Resolve-Path $PythonExe).Path } else { (Resolve-Path ".venv\Scripts\python.exe").Path }
+$pyScripts = Split-Path -Parent $py
 $build = Join-Path $root "build\windows"
 $tools = Join-Path $build "tools"
 $stage = Join-Path $build "app"
@@ -39,7 +43,7 @@ if ((Get-FileHash -LiteralPath $language).Hash -ne 'E0B0B350E2245F3C5E65586DFE43
     throw "Review the changed Inno Setup language file before updating its checksum."
 }
 # Keep DLLs from unrelated Python/Conda/Qt installations out of dependency discovery.
-$env:Path = "$root\.venv\Scripts;$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+$env:Path = "$pyScripts;$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
 & $py -B -m PyInstaller --noconfirm --distpath $stage --workpath $work packaging/windows/Beiyang.spec
 if ($LASTEXITCODE) { throw "Freezing failed" }
 
@@ -49,6 +53,14 @@ $bad = Get-ChildItem -LiteralPath $payload -File -Recurse -Force | Where-Object 
     $_.FullName -match '\\(decrypted|workspaces|campus-sessions|backups)\\'
 }
 if ($bad) { throw "Unexpected private or incompatible runtime files in payload" }
-& $Compiler /Qp packaging/windows/installer.iss
+$Version = & $py -B -c "import bridge; print(bridge.__version__)"
+if ($LASTEXITCODE -or $Version -notmatch '^(\d+\.\d+\.\d+)(?:\.(\d+))?(?:[-+][A-Za-z0-9.-]+)?$') {
+    throw "Invalid bridge version"
+}
+$VersionInfoVersion = "$($Matches[1]).$([int]$Matches[2])"
+& $Compiler /Qp "/DVersion=$Version" "/DVersionInfoVersion=$VersionInfoVersion" packaging/windows/installer.iss
 if ($LASTEXITCODE) { throw "Setup compilation failed" }
-Get-FileHash -LiteralPath "dist\BeiyangWorkbench-4.0.0-dev-win-x64-Setup.exe" -Algorithm SHA256
+$filename = "BeiyangWorkbench-$Version-win-x64-Setup.exe"
+$setup = Join-Path $root "dist\$filename"
+$hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+Set-Content -LiteralPath "$setup.sha256" -Value "$hash  $filename" -Encoding Ascii

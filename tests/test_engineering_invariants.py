@@ -147,16 +147,17 @@ class EngineeringInvariants(unittest.TestCase):
             self.assertEqual(path.read_bytes(), data)
 
     def test_runtime_paths_outside_repository(self):
-        repo = Path(__file__).resolve().parents[1]
-        env = dict(WECHAT_BRIDGE_DATA_DIR="", QQ_TODO_HOME="", WECOM_TODO_HOME="")
-        # Keep the Windows checkout-owner fallback away from any real profile.
-        checkout = Path(repo.anchor) / "workspace/repo/bridge/config.py"
-        with (patch.dict(os.environ, env), patch.object(Path, "home", return_value=self.root),
-              patch.object(config, "__file__", str(checkout))):
+        # A sandbox may itself be under build/. Use separate synthetic checkout and profile.
+        repo = self.root / "checkout"
+        home = self.root / "profile"
+        env = dict(WECHAT_BRIDGE_DATA_DIR="", QQ_TODO_HOME="", WECOM_TODO_HOME="",
+                   LOCALAPPDATA="", XDG_CONFIG_HOME="")
+        with (patch.dict(os.environ, env), patch.object(Path, "home", return_value=home),
+              patch.object(config, "__file__", str(repo / "bridge" / "config.py"))):
             dirs = (config._resolve_data_dir(), qq_config.get_data_dir(), wecom_config.get_wecom_home_dir())
-        for path in dirs:
+        for path, default in zip(dirs, (".wechat-agent-bridge", ".qq-todo-studio", ".wechat_agent_bridge")):
             self.assertFalse(path.resolve().is_relative_to(repo))
-            self.assertEqual(path.parent, self.root)
+            self.assertEqual(path, home / default)
 
     def test_updater_protects_user_data_and_blocks_zip_slip(self):
         for name in (".env", "inbox.db", "config.json", "auto_worker.json", "hybrid_sources.json", "wecom_config.json"):

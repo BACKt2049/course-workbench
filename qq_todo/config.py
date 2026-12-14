@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from bridge.storage_paths import resolve_storage_roots
 from bridge.json_files import read_object, write_json
 import os
 from pathlib import Path
@@ -60,11 +61,7 @@ def default_config() -> dict[str, Any]:
 
 def get_data_dir() -> Path:
     """Return isolated runtime data directory (`~/.qq-todo-studio` or `QQ_TODO_HOME`)."""
-    override = os.environ.get("QQ_TODO_HOME", "").strip()
-    if override:
-        data_dir = Path(override).expanduser()
-    else:
-        data_dir = Path.home() / ".qq-todo-studio"
+    data_dir = resolve_storage_roots()["qq"]
     data_dir.mkdir(parents=True, exist_ok=True)
     return data_dir
 

@@ -2,7 +2,10 @@
 
 from dataclasses import asdict
 import json
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+
+from . import __version__, updater, win_integration
 
 from . import agent_bridge, ingestion, extraction, providers, personal, handoffs, routines, timer_engine
 from .actions import ActionService
@@ -15,6 +18,25 @@ from .task_workspace import (
     set_grouping_mode,
     workspace_overview,
 )
+
+
+def system_status(store, *, diagnostics=False):
+    mode = updater.detect_install_mode(Path(__file__).resolve().parents[1])
+    result = {
+        "version": __version__,
+        "install_mode": mode,
+        "data_directory": "本机个人目录" if store.db_path.parent.is_dir() else "目录不可用",
+        "autostart": win_integration.get_autostart_status(),
+        "supports_one_click_update": mode in ("git", "zip", "installer"),
+    }
+    if diagnostics:
+        with store._connect() as db:
+            result["database_version"] = db.execute("PRAGMA user_version").fetchone()[0]
+            result["task_count"] = db.execute("SELECT count(*) FROM tasks").fetchone()[0]
+            result["busy_actions"] = db.execute(
+                "SELECT count(*) FROM action_runs WHERE status IN ('queued','running')"
+            ).fetchone()[0]
+    return result
 
 
 class TaskAPI:
@@ -32,6 +54,26 @@ class TaskAPI:
         if parts[:2] != ["api", "v1"]:
             raise KeyError(url)
         route = parts[2:]
+        if route[:1] == ["system"]:
+            if not self.local:
+                raise PermissionError()
+            match method, route[1:]:
+                case "GET", ["status"] | ["diagnostics"]:
+                    return system_status(self.store, diagnostics=route[1] == "diagnostics")
+                case "POST", ["autostart"]:
+                    if set(body) != {"enabled"} or type(body["enabled"]) is not bool:
+                        raise ValueError("自启设置无效")
+                    return win_integration.set_autostart(body["enabled"])
+                case "POST", ["updates", "check"]:
+                    info = updater.check_for_updates()
+                    if not info["ok"]:
+                        return {"ok": False, "error": "检查更新失败，请稍后重试"}
+                    return {k: info[k] for k in (
+                        "has_update", "current_version", "latest_version", "install_mode", "release_url",
+                        "installer_name", "installer_url", "installer_sha256",
+                    ) if k in info}
+                case _:
+                    raise KeyError(route)
         if not self.local and (route in (["version"], ["timer", "state"], ["tasks", "quick"])
                                or len(route) == 3 and route[0] == "tasks" and route[2] == "subtasks"):
             raise PermissionError()

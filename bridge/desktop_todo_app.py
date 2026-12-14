@@ -63,6 +63,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -106,7 +107,12 @@ from .llm_client import (
     test_llm_connection,
 )
 from .storage import InboxStore, TaskItem, normalize_source_platform
+from . import win_integration
+from .storage_paths import ROOTS, resolve_storage_roots, storage_pointer_path
 from .updater import (
+    download_and_verify_installer,
+    installer_available,
+    launch_installer_update,
     REPO_WEB_URL,
     apply_update,
     check_for_updates,
@@ -610,7 +616,10 @@ class UpdateApplyWorkerThread(QThread):
 
     def run(self) -> None:
         try:
-            res = apply_update(self._project_root, update_info=self._update_info)
+            if getattr(sys, "frozen", False):
+                res = download_and_verify_installer(self._update_info or {})
+            else:
+                res = apply_update(self._project_root, update_info=self._update_info)
         except Exception as exc:
             res = {"ok": False, "message": str(exc)}
         self.finished_result.emit(res)
@@ -1372,6 +1381,7 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
     data_changed = Signal()
     worker_config_changed = Signal()
     backup_finished = Signal(str, str)
+    storage_finished = Signal(str, str)
     theme_changed = Signal(str)
 
     def __init__(
@@ -1416,6 +1426,8 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
         self._wecom_test_thread: WeComSourceTestWorkerThread | None = None
         self._update_check_thread: UpdateCheckWorkerThread | None = None
         self._update_apply_thread: UpdateApplyWorkerThread | None = None
+        self._maintenance = False
+        self._patrol_busy = False
         self._latest_update_info: dict[str, Any] | None = None
         self._filter = "today"
         self._platform_filter = "all"
@@ -1512,7 +1524,7 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
             options.setCursor(Qt.CursorShape.PointingHandCursor)
             self._desktop_menu = QMenu(options)
             label = "三端同步与 AI" if is_hybrid else ("企微同步与 AI" if is_wecom else "微信同步与 AI")
-            self._desktop_menu.addAction(label, lambda: self._switch_tab(1))
+            self._desktop_menu.addAction(f"系统、更新与数据 · {label}", self._show_settings)
             self._desktop_menu.addAction("导入课程 JSON", self.import_course)
             self._desktop_menu.addAction("浏览器打开", self.web_workbench)
             options.setMenu(self._desktop_menu)
@@ -1925,6 +1937,11 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
         parent_lay.addWidget(card, 1)
         return l2
 
+    def _show_settings(self):
+        self._refresh_autostart()
+        self._switch_tab(1)
+        self._ai_page_scroll.verticalScrollBar().setValue(0)
+
     def _build_ai_page(self) -> QWidget:
         is_hybrid = self._app_mode == "hybrid"
         is_wecom = self._app_mode == "wecom"
@@ -1960,6 +1977,10 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
         sub_h.setStyleSheet("font-size: 12px;")
         sub_h.setWordWrap(True)
         lay.addWidget(sub_h)
+
+        self._updater_card = self._build_updater_card()
+        self._updater_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        lay.addWidget(self._updater_card)
 
         cfg_card = QFrame()
         cfg_card.setObjectName("PanelCard")
@@ -2102,11 +2123,6 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
         self._qq_card = self._build_qq_source_card()
         self._qq_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         lay.addWidget(self._qq_card)
-
-        # 3. Built-in GitHub Software Auto-Updater Card
-        self._updater_card = self._build_updater_card()
-        self._updater_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-        lay.addWidget(self._updater_card)
 
         log_h = QLabel("最近同步记录")
         log_h.setObjectName("SectionHeading")
@@ -2349,7 +2365,7 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
 
         top = QHBoxLayout()
         top.setSpacing(10)
-        sec_lbl = QLabel("3. GitHub 软件更新")
+        sec_lbl = QLabel("系统、更新与数据")
         sec_lbl.setObjectName("BrandTitle")
         sec_lbl.setStyleSheet("font-size: 14px; font-weight: 800;")
         top.addWidget(sec_lbl)
@@ -2375,6 +2391,8 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
 
         self._upd_notes_lbl = QLabel("")
         self._upd_notes_lbl.setObjectName("LogBody")
+        for label in (self._upd_status_lbl, self._upd_notes_lbl, self._update_banner_lbl):
+            label.setTextFormat(Qt.TextFormat.PlainText)
         self._upd_notes_lbl.setWordWrap(True)
         self._upd_notes_lbl.setStyleSheet("font-size: 12px;")
         self._upd_notes_lbl.setVisible(False)
@@ -2402,11 +2420,21 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
         self._upd_apply_btn.clicked.connect(self.start_apply_update)
         act.addWidget(self._upd_apply_btn)
         if installed:
-            self._upd_status_lbl.setText("升级时请退出工作台，再运行新版安装包。覆盖安装与卸载均保留个人数据。")
+            self._upd_status_lbl.setText("检查更新后可下载并校验安装包。覆盖安装与卸载均保留个人数据。")
+            self._upd_apply_btn.setText("下载并安装更新")
+            self._upd_apply_btn.setToolTip("通过 SHA-256 校验并确认后退出工作台，启动新版安装程序")
             self._upd_apply_btn.hide()
         ul.addLayout(act)
         data = QHBoxLayout()
-        data.addWidget(QLabel("任务与材料仅保存在个人数据目录"))
+        location = QLabel(f"当前数据目录：{self.store.db_path.parent}")
+        location.setTextFormat(Qt.TextFormat.PlainText)
+        location.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        location.setWordWrap(True)
+        ul.addWidget(location)
+        self._autostart = QCheckBox("开机自动启动")
+        self._refresh_autostart()
+        self._autostart.clicked.connect(self._set_autostart)
+        data.addWidget(self._autostart)
         data.addStretch()
         open_data = QPushButton("打开数据目录")
         open_data.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.store.db_path.parent))))
@@ -2416,7 +2444,126 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
         self.backup_finished.connect(self._on_backup_finished)
         data.addWidget(self._backup_btn)
         ul.addLayout(data)
+        actions = QHBoxLayout()
+        self._migrate_btn = QPushButton("迁移数据目录…")
+        self._restore_btn = QPushButton("从备份恢复…")
+        self._migrate_btn.clicked.connect(lambda: self._change_storage(False))
+        self._restore_btn.clicked.connect(lambda: self._change_storage(True))
+        self.storage_finished.connect(self._on_storage_finished)
+        diagnostics = QPushButton("导出脱敏诊断")
+        diagnostics.clicked.connect(self._export_diagnostics)
+        for button in (self._migrate_btn, self._restore_btn, diagnostics):
+            actions.addWidget(button)
+        ul.addLayout(actions)
         return card
+
+    def _refresh_autostart(self):
+        status = win_integration.get_autostart_status()
+        self._autostart.setChecked(status["enabled"])
+        self._autostart.setEnabled(status["supported"])
+        self._autostart.setToolTip(status.get("error", "" if status["supported"] else "当前环境不支持自启"))
+
+    def _set_autostart(self, enabled):
+        result = win_integration.set_autostart(enabled)
+        self._refresh_autostart()
+        if not result["ok"]:
+            QMessageBox.warning(self, "设置未保存", result.get("error", "请检查当前用户权限"))
+
+    def _export_diagnostics(self):
+        from .task_api import system_status
+        from .json_files import write_json
+        import sqlite3
+
+        path, _ = QFileDialog.getSaveFileName(self, "导出脱敏诊断", "diagnostics.json", "JSON (*.json)")
+        if path:
+            try:
+                write_json(Path(path), system_status(self.store, diagnostics=True))
+            except (OSError, sqlite3.Error):
+                QMessageBox.warning(self, "导出失败", "请检查数据状态和文件写入权限。")
+            else:
+                QMessageBox.information(self, "导出完成", "仅导出版本、状态与计数。")
+
+    def _begin_maintenance(self):
+        if self._maintenance:
+            return False
+        if self._patrol_busy or not self._backup_btn.isEnabled() or any(
+            thread and thread.isRunning() for thread in (
+                self._update_check_thread, self._update_apply_thread, self._llm_test_thread,
+                self._llm_models_thread, self._qq_test_thread, self._wecom_test_thread,
+            )
+        ):
+            QMessageBox.warning(self, "操作进行中", "请等待当前同步、备份或检查结束后重试。")
+            return False
+        self._maintenance = True
+        self._ai_page_scroll.setEnabled(False)
+        self._update_banner_btn.setEnabled(False)
+        return True
+
+    def _end_maintenance(self):
+        self._maintenance = False
+        self._ai_page_scroll.setEnabled(True)
+        self._update_banner_btn.setEnabled(True)
+
+    def _change_storage(self, restoring):
+        from .recovery import migrate_storage, restore_from_backup
+
+        action = "从备份恢复" if restoring else "迁移数据目录"
+        backup = None
+        if restoring:
+            folder = QFileDialog.getExistingDirectory(self, "选择包含 backup.json 的备份目录")
+            if not folder:
+                return
+            backup = Path(folder)
+            if not (backup / "backup.json").is_file():
+                QMessageBox.warning(self, action, "未找到 backup.json")
+                return
+        folder = QFileDialog.getExistingDirectory(self, "选择全新的空目录")
+        if not folder:
+            return
+        target = Path(folder)
+        install = Path(sys.executable).parent if getattr(sys, "frozen", False) else PROJECT_ROOT
+        message = ("仅恢复已备份的任务和材料，需重新配置账号与模型。" if restoring else
+                   "将复制任务、材料、登录状态与个人配置，请妥善保护目标目录。")
+        if QMessageBox.question(self, action, f"{message}请先停止其他写入。完成后将退出工作台，旧目录保留。\n"
+                                f"确认切换到 {target}？") != QMessageBox.StandardButton.Yes:
+            return
+        if not self._begin_maintenance():
+            return
+        source = self.store.db_path.parent
+        self._upd_status_lbl.setText(f"正在{action}，请勿修改数据或退出…")
+
+        def run():
+            try:
+                options = dict(pointer_path=storage_pointer_path(), install_dir=install)
+                roots = resolve_storage_roots()
+                roots["bridge"] = source
+                if restoring:
+                    restore_from_backup(backup, target, current_roots=roots, **options)
+                else:
+                    migrate_storage(roots, target, **options)
+            except ValueError as exc:
+                reason = str(exc)
+            except OSError:
+                reason = "请检查目标目录权限、可用空间和文件占用。"
+            except Exception as exc:
+                reason = f"操作异常（{type(exc).__name__}），请检查数据状态。"
+            else:
+                reason = ""
+            self.storage_finished.emit(action, reason)
+
+        QThreadPool.globalInstance().start(run)
+
+    def _on_storage_finished(self, action, problem):
+        if problem:
+            self._end_maintenance()
+            self._upd_status_lbl.setText(f"{action}未完成，原数据目录保留。")
+            QMessageBox.warning(self, action, problem)
+            return
+        note = "旧目录已保留作冷备。请重新启动工作台使新目录生效。"
+        if not os.getenv("BEIYANG_LAUNCHER_DEFAULTS") and any(os.getenv(k) for k, _ in ROOTS.values()):
+            note += " 检测到自定义环境变量，请先取消目录覆盖设置。"
+        QMessageBox.information(self, f"{action}完成", note)
+        QApplication.quit()
 
     def _backup_personal_data(self) -> None:
         from PySide6.QtWidgets import QMessageBox
@@ -2429,6 +2576,8 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
         if getattr(sys, "frozen", False) and target.is_relative_to(Path(sys.executable).resolve().parent):
             QMessageBox.warning(self, "无法备份", "请选择程序安装目录以外的位置。")
             return
+        self._migrate_btn.setEnabled(False)
+        self._restore_btn.setEnabled(False)
         self._backup_btn.setEnabled(False)
         self._backup_btn.setText("备份中…")
         source = self.store.db_path
@@ -2451,6 +2600,8 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
     def _on_backup_finished(self, name, problem):
         from PySide6.QtWidgets import QMessageBox
 
+        self._migrate_btn.setEnabled(True)
+        self._restore_btn.setEnabled(True)
         self._backup_btn.setEnabled(True)
         self._backup_btn.setText("备份任务与材料")
         if problem:
@@ -3054,7 +3205,7 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
     def import_qq_store(self, qq_db_path: Path | None = None) -> int:
         target: Path | None = Path(qq_db_path) if qq_db_path is not None else None
         if target is None:
-            default_qq = Path.home() / ".qq-todo-studio" / "inbox.db"
+            default_qq = resolve_storage_roots()["qq"] / "inbox.db"
             if default_qq.is_file():
                 target = default_qq
             else:
@@ -3065,7 +3216,7 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
                     "SQLite Database (*.db);;All Files (*.*)",
                 )
                 if not picked:
-                    self._qq_cfg_msg.setText("未找到默认 ~/.qq-todo-studio/inbox.db，已取消导入。")
+                    self._qq_cfg_msg.setText("未找到当前 QQ 数据库，已取消导入。")
                     return 0
                 target = Path(picked)
         if not target.is_file():
@@ -3095,7 +3246,7 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
         QTimer.singleShot(3500, lambda: self.start_check_updates(silent=True))
 
     def start_check_updates(self, *, silent: bool = False) -> None:
-        if self._update_check_thread and self._update_check_thread.isRunning():
+        if self._maintenance or (self._update_check_thread and self._update_check_thread.isRunning()):
             return
         self._upd_check_btn.setEnabled(False)
         if not silent:
@@ -3112,11 +3263,19 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
         ver_tag = f"v{latest}" if latest else (title or "最新版")
         self._update_banner_lbl.setText(f"发现新版本 {ver_tag} · 点此一键安全更新（自动保留 .env 与数据库）")
         if getattr(sys, "frozen", False):
-            self._update_banner_lbl.setText(f"发现新版本 {ver_tag} · 查看发布页")
+            action = "下载并安装更新" if installer_available(info) else "GitHub 发布页"
+            self._update_banner_lbl.setText(f"发现新版本 {ver_tag}")
+            self._update_banner_btn.setText(action)
         self._update_banner.setVisible(True)
 
     def _on_update_check_finished(self, info: dict[str, Any], *, silent: bool = False) -> None:
         self._upd_check_btn.setEnabled(True)
+        self._upd_apply_btn.setEnabled(False)
+        self._update_banner.hide()
+        self._upd_notes_lbl.hide()
+        installed = getattr(sys, "frozen", False)
+        if installed:
+            self._upd_apply_btn.hide()
         self._latest_update_info = dict(info) if isinstance(info, dict) else None
         if not isinstance(info, dict) or not info.get("ok"):
             err = str((info or {}).get("error") or "无法连接 GitHub").strip()
@@ -3138,7 +3297,11 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
                 self._upd_notes_lbl.setVisible(True)
             else:
                 self._upd_notes_lbl.setVisible(False)
-            self._upd_apply_btn.setEnabled(True)
+            if installed and not installer_available(info):
+                self._upd_status_lbl.setText(f"发现新版本 v{lat}，缺少可验证的安装包，请查看 GitHub 发布页。")
+            else:
+                self._upd_apply_btn.show()
+                self._upd_apply_btn.setEnabled(True)
             self.show_update_banner(info)
         else:
             self._upd_apply_btn.setEnabled(False)
@@ -3148,19 +3311,24 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
                 self._upd_status_lbl.setText(f"当前已是最新版本（v{cur}），无需更新。")
 
     def _on_update_banner_clicked(self) -> None:
-        self._switch_tab(1)
+        self._show_settings()
         if self._latest_update_info and self._latest_update_info.get("has_update"):
             self.start_apply_update()
 
     def start_apply_update(self) -> None:
-        if getattr(sys, "frozen", False):
+        installed = getattr(sys, "frozen", False)
+        if installed and not (self._latest_update_info and self._latest_update_info.get("ok")
+                              and self._latest_update_info.get("has_update")
+                              and installer_available(self._latest_update_info)):
             self._open_release_page()
             return
-        if self._update_apply_thread and self._update_apply_thread.isRunning():
+        if not self._begin_maintenance():
             return
         self._upd_apply_btn.setEnabled(False)
         self._upd_check_btn.setEnabled(False)
-        self._upd_status_lbl.setText("正在执行安全更新（自动备份并保护 .env、数据库与用户配置）...")
+        self._upd_status_lbl.setText(
+            "正在下载并校验安装包…" if installed else "正在执行安全更新（自动备份并保护 .env、数据库与用户配置）..."
+        )
         self._update_apply_thread = UpdateApplyWorkerThread(
             project_root=PROJECT_ROOT,
             update_info=self._latest_update_info,
@@ -3171,6 +3339,35 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
 
     def _on_update_apply_finished(self, res: dict[str, Any]) -> None:
         self._upd_check_btn.setEnabled(True)
+        if res.get("ok") and getattr(sys, "frozen", False):
+            path = Path(res["installer_path"])
+            self._upd_apply_btn.setEnabled(True)
+            if QMessageBox.question(self, "安装更新", "安装包已通过 SHA-256 校验。现在退出工作台并安装更新？"
+                                    ) != QMessageBox.StandardButton.Yes:
+                self._end_maintenance()
+                self._upd_status_lbl.setText("已取消安装。")
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    self._upd_status_lbl.setText("已取消安装，临时安装包未能清理。")
+                return
+            # The file may have changed while the confirmation dialog was open.
+            from .task_workspace import file_hash
+            try:
+                if file_hash(path) != (self._latest_update_info or {}).get("installer_sha256", "").lower():
+                    path.unlink(missing_ok=True)
+                    self._end_maintenance()
+                    self._upd_status_lbl.setText("安装包已变化，已阻止安装。")
+                    return
+            except OSError:
+                self._end_maintenance()
+                self._upd_status_lbl.setText("无法复核安装包，已阻止安装。")
+                return
+            res = launch_installer_update(path)
+            if res["ok"]:
+                QApplication.quit()
+                return
+        self._end_maintenance()
         ok = bool(res.get("ok"))
         msg = str(res.get("message") or ("更新成功，请重启软件生效。" if ok else "更新失败")).strip()
         if ok:
@@ -3183,10 +3380,13 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
                 self._upd_apply_btn.setEnabled(True)
 
     def _open_release_page(self) -> None:
-        url = str((self._latest_update_info or {}).get("release_url") or f"{REPO_WEB_URL}/releases").strip()
+        url = str((self._latest_update_info or {}).get("release_url") or "").strip()
+        if not url.startswith(REPO_WEB_URL + "/"):
+            url = f"{REPO_WEB_URL}/releases"
         QDesktopServices.openUrl(QUrl(url))
 
     def set_patrol_busy(self, busy: bool) -> None:
+        self._patrol_busy = busy
         is_hybrid = self._app_mode == "hybrid"
         is_wecom = self._app_mode == "wecom"
         self._main_patrol_btn.setEnabled(not busy)
@@ -3649,7 +3849,7 @@ class DesktopTodoController(DesktopControllerBase):
         super().show_main()
 
     def trigger_patrol(self, force_refresh: bool = False, lookback_hours: int = 0) -> None:
-        if self._shutting_down or self._patrol_thread is not None:
+        if self._shutting_down or self._patrol_thread is not None or self.main_window._maintenance:
             return
         t = PatrolWorkerThread(
             force_refresh=force_refresh,

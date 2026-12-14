@@ -1,13 +1,18 @@
 ﻿#define Product "北洋工作台"
 #define Program "BeiyangWorkbench.exe"
+#ifndef Version
 #define Version "4.0.0-dev"
+#endif
+#ifndef VersionInfoVersion
+#define VersionInfoVersion "4.0.0.0"
+#endif
 
 [Setup]
 AppId={{3B5A2E84-D41C-4215-94D9-22F0933631B2}
 AppName={#Product}
 AppVersion={#Version}
 AppVerName={#Product} {#Version}
-VersionInfoVersion=4.0.0.0
+VersionInfoVersion={#VersionInfoVersion}
 DefaultDirName={localappdata}\Programs\BeiyangWorkbench
 DefaultGroupName={#Product}
 PrivilegesRequired=lowest
@@ -15,19 +20,19 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 DisableProgramGroupPage=yes
-DisableDirPage=yes
+DisableDirPage=no
 DisableWelcomePage=no
-UsePreviousAppDir=no
+UsePreviousAppDir=yes
 UsePreviousLanguage=no
 UsePreviousTasks=no
 WizardStyle=modern
-AppMutex=Local\BeiyangWorkbenchDesktop
-CloseApplications=no
-RestartApplications=no
+CloseApplications=yes
+CloseApplicationsFilter=*.exe
+RestartApplications=yes
 UninstallDisplayIcon={app}\{#Program}
 SetupIconFile=..\..\assets\wechat_todo.ico
 OutputDir=..\..\dist
-OutputBaseFilename=BeiyangWorkbench-4.0.0-dev-win-x64-Setup
+OutputBaseFilename=BeiyangWorkbench-{#Version}-win-x64-Setup
 Compression=lzma2/fast
 SolidCompression=yes
 ; The isolated installation test writes no shell shortcuts or uninstall registry entry.
@@ -42,6 +47,10 @@ WelcomeLabel2=此安装包仅为当前 Windows 用户安装，无需管理员权
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; Check: not IsSandbox
+Name: "autostart"; Description: "开机自动启动北洋工作台"; Flags: unchecked; Check: not IsSandbox
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "BeiyangWorkbench"; ValueData: """{app}\{#Program}"""; Tasks: autostart; Flags: uninsdeletevalue; Check: not IsSandbox
 
 [Files]
 Source: "..\..\build\windows\app\BeiyangWorkbench\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

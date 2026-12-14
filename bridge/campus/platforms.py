@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import re
+import sys
 import time
 from urllib.parse import quote, unquote, urlsplit
 from pathlib import Path
@@ -44,6 +45,8 @@ def launch(p):
             return p.chromium.launch(headless=True, timeout=15000, **kwargs)
         except Exception:
             continue
+    if getattr(sys, "frozen", False):
+        raise CampusError("找不到可用浏览器，请确认系统已安装 Microsoft Edge 或 Chrome")
     raise CampusError("找不到浏览器，请安装 Edge 或运行 python -m playwright install chromium")
 
 

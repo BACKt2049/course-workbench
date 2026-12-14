@@ -99,6 +99,21 @@
       </div>
     </main>
   </div>
+  <template id="systemSettings">
+    <section class="panel" aria-labelledby="systemTitle">
+      <div class="by-between">
+        <h2 id="systemTitle">系统、更新与数据</h2>
+        <label class="by-check"><input type="checkbox" id="systemAutostart" disabled>开机自动启动</label>
+      </div>
+      <p class="muted" id="systemVersion">正在读取本机状态…</p>
+      <div class="by-between">
+        <button id="systemUpdate">检查更新</button>
+        <span role="status" id="systemResult"></span>
+        <button id="systemDiagnostics">查看脱敏诊断</button>
+      </div>
+      <p class="muted">迁移目录、备份和恢复请在桌面端的「系统、更新与数据」中操作。</p>
+    </section>
+  </template>
   <dialog id="drawer">
     <header>
       <h2 id="title"></h2>

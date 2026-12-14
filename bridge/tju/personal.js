@@ -40,6 +40,50 @@ const personal = (() => {
       $("drawer").close(); await load();
     });
   }
+  async function systemSettings(){
+    const card = $("systemSettings").content.firstElementChild.cloneNode(true);
+    $("list").prepend(card);
+    const toggle = card.querySelector("#systemAutostart");
+    const result = card.querySelector("#systemResult");
+    on("systemUpdate", async()=>{
+      result.textContent = "正在检查…";
+      try {
+        const info = await api("system/updates/check", "POST", {});
+        if (info.ok === false) {
+          result.textContent = info.error || "检查更新失败，请稍后重试";
+          return;
+        }
+        result.textContent = info.has_update ? "发现 v"+info.latest_version+"，请在桌面端更新" : "已是最新版本";
+      } catch (e) {
+        result.textContent = e?.message || "检查失败，请重试";
+        throw e;
+      }
+    });
+    on("systemDiagnostics", async()=>{
+      const d = await api("system/diagnostics");
+      if(card.isConnected) panel("脱敏诊断", "<pre>"+esc(JSON.stringify(d,null,2))+"</pre>");
+    });
+    const data = await api("system/status");
+    if (!card.isConnected) return;
+    const mode = {git:"Git 源码版",zip:"ZIP 版",installer:"Windows 安装版"}[data.install_mode] || data.install_mode || "";
+    card.querySelector("#systemVersion").textContent =
+      "v"+data.version+" · "+mode+" · "+data.data_directory+(data.autostart.supported?"":" · 当前环境不支持自启");
+    toggle.checked = data.autostart.enabled;
+    toggle.disabled = !data.autostart.supported;
+    toggle.onchange = ()=>safely(async()=>{
+      const enabled = toggle.checked;
+      try {
+        const status = await api("system/autostart", "POST", {enabled});
+        toggle.checked = status.enabled;
+        if (status.ok === false) {
+          result.textContent = status.error || "无法保存当前用户的自启设置";
+        }
+      } catch (e) {
+        toggle.checked = !enabled;
+        throw e;
+      }
+    },toggle);
+  }
   async function sources(){
     const [stats,school] = await Promise.all([api("providers"),api("campus/status")]);
     if(view!=="sources")return;
@@ -51,6 +95,7 @@ const personal = (() => {
       ${Object.values(school.platforms).filter(p=>p.state==="expired").map(p=>`<p class="note">${esc(p.label)}登录已过期，请到课程平台重新扫码。</p>`).join("")}
       <h2>校园与个人资料</h2><div class="by-grid">${Object.entries(school.platforms).map(([key,p])=>`<button class="panel by-provider" data-site="${key}"><strong>${esc(p.label)}　→</strong><span>${p.connected?"已保存登录":"扫码连接"}</span><small>${esc(p.message)}</small></button>`).join("")}
       <button id="zhihu" class="panel by-provider"><strong>知乎　→</strong><span>导入链接、摘录和补充要求</span><small>可手选本地材料</small></button></div><h2>会话规则</h2>`);
+    safely(systemSettings);
     on("zhihu",importArticle);
     $("list").querySelectorAll("[data-provider]").forEach(b=>b.onclick=()=>safely(()=>directory(b.dataset.provider),b));
     $("list").querySelectorAll("[data-site]").forEach(b=>b.onclick=()=>safely(async()=>{

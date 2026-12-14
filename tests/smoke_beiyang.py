@@ -407,8 +407,10 @@ def run():
                 page.on("console",capture_console)
                 page.set_default_timeout(7000)
                 try:
-                    page.goto(Path("demo/北洋工作台体验版.html").resolve().as_uri())
-                    page.screenshot(path=out / "reference.png")
+                    reference = Path("demo/北洋工作台体验版.html")
+                    if reference.is_file():
+                        page.goto(reference.resolve().as_uri())
+                        page.screenshot(path=out / "reference.png")
                     page.goto(f"http://127.0.0.1:{server.server_port}/?k={token}")
                     page.locator("[data-handoff]").first.wait_for()
                     assert page.locator(".by-lesson").count() == 2
@@ -444,7 +446,25 @@ def run():
                     page.locator("#toggleFilters").click()
                     page.locator("#roleFilter").select_option("mentor")
                     assert page.locator("[data-handoff]").count() == 1
-                    page.locator("#nav [data-view=sources]").click()
+                    with (patch("bridge.win_integration.get_autostart_status",
+                                return_value={"enabled": False, "supported": True}),
+                          patch("bridge.win_integration.set_autostart",
+                                return_value={"ok": True, "enabled": True}) as save):
+                        page.locator("#nav [data-view=sources]").click()
+                        page.locator("#systemVersion").filter(has_text="本机个人目录").wait_for()
+                        with page.expect_response("**/api/v1/system/autostart"):
+                            page.locator("#systemAutostart").check()
+                        save.assert_called_once_with(True)
+                        assert page.locator("#systemAutostart").is_checked()
+                    page.locator("#systemDiagnostics").click()
+                    page.locator("#detail pre").filter(has_text="database_version").wait_for()
+                    page.locator("#close").click()
+                    with patch("bridge.updater.check_for_updates", return_value={"ok": False, "error": "timeout"}):
+                        page.locator("#systemUpdate").click()
+                        page.locator("#systemResult").filter(has_text="检查更新失败").wait_for()
+                    with patch("bridge.updater.check_for_updates", return_value={"ok": True, "has_update": False}):
+                        page.locator("#systemUpdate").click()
+                        page.locator("#systemResult").filter(has_text="已是最新版本").wait_for()
                     page.locator("[data-provider=wechat]").click()
                     page.locator("#directory input").first.check()
                     assert page.locator("#presets button").count()==3
@@ -659,6 +679,7 @@ def run():
                     page.locator("#newThread").wait_for()
                     assert page.locator("#f-title").input_value()==task.title
                     assert page.locator("#nav [data-view=today]").get_attribute("aria-current")=="page"
+                    page.locator("#materials[open]").wait_for()
                     assert page.locator("#materials").evaluate("e=>e.open")
                     page.locator("#close").click()
                     page.locator("#nav [data-view=today]").click()

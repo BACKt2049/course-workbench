@@ -120,6 +120,8 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="从本机 AI Agent 移除 wechat-cli MCP Server 配置",
     )
+    parser.add_argument("--desktop", dest="mode", action="store_const", const="desktop",
+                        help="仅启动桌面主窗口")
     from bridge.workbench_cli import options
     options(parser)
     return parser

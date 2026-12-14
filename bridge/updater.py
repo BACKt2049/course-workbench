@@ -22,6 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from http.client import HTTPException
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -150,7 +151,8 @@ def is_newer_version(latest: str, current: str) -> bool:
 
 
 def detect_install_mode(project_root: Path) -> str:
-    """Return `'git'` if `.git` exists in `project_root`, otherwise `'zip'`."""
+    if getattr(sys, "frozen", False):
+        return "installer"
     root = Path(project_root)
     return "git" if (root / ".git").exists() else "zip"
 
@@ -165,8 +167,8 @@ def _http_get_json(url: str, timeout: float = 8.0) -> tuple[int, Any, str]:
         },
         method="GET",
     )
-    opener = _opener_for_url(url)
     try:
+        opener = _asset_opener(url) if getattr(sys, "frozen", False) else _opener_for_url(url)
         with opener.open(req, timeout=timeout) as resp:
             status = int(getattr(resp, "status", 200) or 200)
             body = resp.read().decode("utf-8", errors="replace")
@@ -228,6 +230,124 @@ def _extract_release_zip_asset(release_data: dict[str, Any]) -> tuple[str, str]:
     return zipball, ""
 
 
+def _allowed_url(url):
+    if not isinstance(url, str) or any(c.isspace() or c == "\\" for c in url):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        if not parsed.hostname or parsed.username is not None or parsed.port == 0:
+            return False
+        return parsed.scheme == "https" or (
+            parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost")
+        )
+    except ValueError:
+        return False
+
+
+class _AssetRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _allowed_url(newurl) or (req.type == "https" and not newurl.startswith("https://")):
+            raise ValueError("更新下载地址不安全")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _asset_opener(url):
+    if not _allowed_url(url):
+        raise ValueError("更新下载地址不安全")
+    handlers = [_AssetRedirect()]
+    if urllib.parse.urlsplit(url).hostname in {"localhost", "127.0.0.1"}:
+        handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers)
+
+
+def _asset_open(url, timeout):
+    return _asset_opener(url).open(urllib.request.Request(url, headers={"User-Agent": _USER_AGENT}), timeout=timeout)
+
+
+def _installer_asset(data, timeout):
+    if not isinstance(data.get("assets"), list):
+        return {}
+    assets = {a["name"]: a for a in data["assets"] if isinstance(a, dict)
+              and isinstance(a.get("name"), str) and _allowed_url(a.get("browser_download_url"))}
+    names = [n for n in assets if n.lower().endswith(".exe")]
+    if not names:
+        return {}
+    name = min(names, key=lambda n: "setup" not in n.lower())
+    asset = assets[name]
+    info = dict(installer_name=name, installer_url=asset["browser_download_url"], installer_sha256="")
+    digest = str(asset.get("digest") or "").strip().lower().removeprefix("sha256:")
+    if re.fullmatch("[a-f0-9]{64}", digest):
+        return dict(info, installer_sha256=digest)
+    for side, meta in assets.items():
+        dedicated = side.lower() == name.lower() + ".sha256"
+        if not dedicated and side.lower() != "sha256sums.txt":
+            continue
+        try:
+            with _asset_open(meta["browser_download_url"], timeout) as response:
+                raw = response.read(1024 * 1024 + 1)
+            if len(raw) > 1024 * 1024:
+                raise ValueError("校验清单过大")
+            for line in raw.decode("utf-8-sig").splitlines():
+                parts = line.split(maxsplit=1)
+                if not parts or not re.fullmatch("[a-fA-F0-9]{64}", parts[0]):
+                    continue
+                if (len(parts) == 1 and dedicated) or (len(parts) == 2 and parts[1].removeprefix("*") == name):
+                    return dict(info, installer_sha256=parts[0].lower())
+            info["installer_error"] = "校验清单没有匹配的安装包"
+        except (OSError, ValueError, HTTPException):
+            info["installer_error"] = "无法读取安装包校验清单"
+    return info
+
+
+def installer_available(info):
+    sha = info.get("installer_sha256")
+    return bool(_allowed_url(info.get("installer_url")) and isinstance(sha, str)
+                and re.fullmatch("[a-fA-F0-9]{64}", sha))
+
+
+def download_and_verify_installer(update_info: dict, *, dest_dir: Path | None = None,
+                                  timeout: float = 120.0) -> dict:
+    if not installer_available(update_info):
+        return dict(ok=False, message="安装包地址不安全或缺少有效 SHA-256，请查看 GitHub 发布页。")
+    temp = None
+    try:
+        if dest_dir is not None:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256()
+        with _asset_open(update_info["installer_url"], timeout) as response, tempfile.NamedTemporaryFile(
+            dir=dest_dir, prefix="BeiyangSetup-", suffix=".tmp", delete=False
+        ) as output:
+            temp = Path(output.name)
+            for chunk in iter(lambda: response.read(1024 * 1024), b""):
+                output.write(chunk)
+                digest.update(chunk)
+        if not temp.stat().st_size or digest.hexdigest() != update_info["installer_sha256"].lower():
+            return dict(ok=False, message="安装包 SHA-256 校验失败，已阻止安装。")
+        path = temp.with_suffix(".exe")
+        temp.rename(path)
+        return dict(ok=True, installer_path=str(path), sha256=digest.hexdigest())
+    except (OSError, ValueError, HTTPException):
+        return dict(ok=False, message="安装包下载失败，请检查网络、磁盘空间与权限。")
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
+def launch_installer_update(installer_path: Path, *, silent: bool = True, popen=None) -> dict:
+    path = Path(installer_path)
+    if path.suffix.lower() != ".exe" or path.is_symlink() or not path.is_file():
+        return dict(ok=False, message="请选择有效的 EXE 安装包")
+    args = [str(path.resolve())]
+    if silent:
+        args.append("/SILENT")
+    args.extend(["/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])
+    try:
+        (popen or subprocess.Popen)(args, shell=False)
+    except OSError:
+        return dict(ok=False, message="无法启动安装包，请检查文件权限。")
+    return dict(ok=True)
+
+
 def _normalize_commit_short(value: str) -> str:
     raw = str(value or "").strip()
     if re.fullmatch(r"[0-9a-fA-F]{7,40}", raw):
@@ -259,6 +379,9 @@ def check_for_updates(
         "release_notes": "",
         "published_at": "",
         "release_url": f"{REPO_WEB_URL}/releases",
+        "installer_url": "",
+        "installer_name": "",
+        "installer_sha256": "",
         "zip_url": "",
         "zip_sha256": "",
         "install_mode": install_mode,
@@ -290,6 +413,8 @@ def check_for_updates(
                 "error": "",
             }
         )
+        if install_mode == "installer":
+            base_result.update(_installer_asset(data, timeout))
         return base_result
 
     if status == 404:

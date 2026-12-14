@@ -265,6 +265,7 @@ def build_wecom_source_config(hybrid_cfg: dict[str, Any] | None = None) -> Any:
     raw_hybrid = hybrid_cfg if isinstance(hybrid_cfg, dict) else load_or_create_hybrid_config()
     hcfg = _normalize_hybrid_config(raw_hybrid)
     from wecom_todo.config import load_wecom_config
+    from .storage_paths import relocated_wecom_path
 
     base_cfg = load_wecom_config()
     if (
@@ -290,9 +291,9 @@ def build_wecom_source_config(hybrid_cfg: dict[str, Any] | None = None) -> Any:
     if hcfg.get("wecom_db_key"):
         base_cfg.db_key = hcfg["wecom_db_key"]
     if hcfg.get("wecom_drop_dir"):
-        base_cfg.drop_dir = hcfg["wecom_drop_dir"]
+        base_cfg.drop_dir = relocated_wecom_path(hcfg["wecom_drop_dir"], "wecom_drop")
     if hcfg.get("wecom_inbox_db_path"):
-        base_cfg.inbox_db_path = hcfg["wecom_inbox_db_path"]
+        base_cfg.inbox_db_path = relocated_wecom_path(hcfg["wecom_inbox_db_path"], "wecom_inbox.db")
     if not os.environ.get("WECOM_UIA_ENABLED") and hcfg.get("wecom_uia_enabled"):
         base_cfg.uia_enabled = True
     if not os.environ.get("WECOM_CLIPBOARD_WATCH") and hcfg.get("wecom_clipboard_watch"):

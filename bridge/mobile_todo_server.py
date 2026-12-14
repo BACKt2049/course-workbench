@@ -394,6 +394,17 @@ def create_mobile_server(
 
         def _v1(self):
             try:
+                if urlparse(self.path).path.strip("/").split("/")[:3] == ["api", "v1", "system"]:
+                    host = self.headers.get("Host")
+                    if (not local or self.client_address[0] != "127.0.0.1"
+                            or host not in {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
+                            or self.headers.get("Origin", f"http://{host}") != f"http://{host}"
+                            or any(h.lower().startswith(("forwarded", "x-forwarded-", "cf-connecting-ip", "x-real-ip"))
+                                   for h in self.headers)):
+                        self.close_connection = True
+                        if self.command != "GET":
+                            self._read_json_body()
+                        raise PermissionError()
                 if not self._require_auth():
                     return
                 if self.command != "GET" and self.headers.get_content_type() != "application/json":
@@ -416,7 +427,7 @@ def create_mobile_server(
                 group = self.path.partition("?")[0].removeprefix("/api/v1/").partition("/")[0]
                 if group not in {
                     "tasks", "routines", "workspaces", "reminders", "roles", "timer",
-                    "sources", "campus", "runs", "results", "patrols", "imports", "version", "providers",
+                    "sources", "campus", "runs", "results", "patrols", "imports", "version", "providers", "system",
                 }:
                     group = "*"
                 logging.warning("%s /api/v1/%s/* %s", self.command, group, type(exc).__name__)
@@ -512,6 +523,8 @@ def create_mobile_server(
             self._send_json(404, {"ok": False, "error": "Not found"})
 
         def do_DELETE(self) -> None:
+            if urlparse(self.path).path.startswith("/api/v1/system/"):
+                return self._v1()
             if not self._require_auth():
                 return
             parsed = urlparse(self.path)
