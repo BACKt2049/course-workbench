@@ -2,6 +2,24 @@
 
 面向校园与科研场景的 **本地优先、只读安全** 任务与课程工作台：统一汇集 **微信 / QQ / 企业微信** 零散消息与 **天津大学教务 / 智慧树知到** 课程 DDL，自动聚合多条聊天与附件为结构化任务，提供 **桌面灵动微浮条专注倒计时**、**日常 Routine 打卡**、**自适应可读工作区** 与 **多 AI Agent 隔离快照交接**。
 
+## 演示预览 · v4.0.0
+
+<p align="center">
+  <a href="https://github.com/BACKt2049/course-workbench/releases/download/v4.0.0/beiyang-workbench-v4.0.0-demo.mp4">
+    <img src="assets/demo-preview.gif" alt="北洋工作台 v4.0.0 演示预览" width="900">
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/BACKt2049/course-workbench/releases/download/v4.0.0/beiyang-workbench-v4.0.0-demo.mp4"><strong>▶ 观看 1080p 完整演示视频（72 秒 · MP4）</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.0"><strong>⬇ 下载 Windows v4.0.0 正式安装包</strong></a>
+  &nbsp;·&nbsp;
+  <a href="demo/make_demo_video.py">合成数据录制脚本</a>
+</p>
+
+> 演示全片在完全隔离环境中使用 100% 合成校园/科研数据实拍，不含任何个人隐私或真实聊天记录。
+
 > ## 来源与致谢
 >
 > ### 继承自本仓库早期版本（`course-workbench`）的致谢
@@ -34,6 +52,7 @@
 | **自适应可读工作区** | 按身份/课程、日期、任务名生成人类可读目录（附件保留原名、重名自动序号），支持三方哈希冲突保护（不覆盖手改稿）及兼容旧版 UUID 目录。 |
 | **多 Agent 隔离快照交接** | 支持 Codex Desktop / Codex CLI / Claude Code / Antigravity / Cursor / VS Code / 本地文件夹 / 剪贴板 / 自定义命令；每次交接生成独立只读快照，**仅本地来源严禁传往外部目标**。 |
 | **全周期提醒与稳定性自愈** | 覆盖截止、日程、待确认、待验收、待交付、来源异常 6 类事件（90 秒领取租约防漏发）；回环端口冲突回退、服务误杀自愈、SQLite WAL + 15s busy timeout、Web 退避重连与 7 套主题 WCAG AA 暗色护栏。 |
+| **选盘安装、迁移与安全更新** | Windows 安装包免管理员权限、支持自由选盘与可选开机自启；`storage.json` 单指针收口三端数据，支持一键原子迁移至 D 盘（全量 SHA-256 校验、原目录冷备保留）、从备份恢复与 SHA-256 强校验安装版一键更新。 |
 
 ---
 
