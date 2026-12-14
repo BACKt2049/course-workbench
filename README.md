@@ -5,9 +5,9 @@
 > ## 来源与致谢
 >
 > ### 继承自本仓库早期版本（`course-workbench`）的致谢
-> - 本项目的产品构想、页面结构与界面布局、部分早期前端骨架与课程 / DDL 弹窗及提示文案改编自 **[qianhan-111/campus-workbench](https://github.com/qianhan-111/campus-workbench)**（「今天 · 校园课程工作台」）；
-> - 早期的个人管理应用思路参考了 **[qianhan-111/qianhan-app](https://github.com/qianhan-111/qianhan-app)**；
-> - 早期微信流规划参考了 **[hicccc77/WeFlow](https://github.com/hicccc77/WeFlow)**。
+> - 本项目的产品构想、页面结构与界面布局、部分前端骨架与课程 / DDL 弹窗及提示文案改编自 **[qianhan-111/campus-workbench](https://github.com/qianhan-111/campus-workbench)**（「今天 · 校园课程工作台」）；
+> - 个人管理应用思路参考了 **[qianhan-111/qianhan-app](https://github.com/qianhan-111/qianhan-app)**；
+> - 微信流规划参考了 **[hicccc77/WeFlow](https://github.com/hicccc77/WeFlow)**。
 >
 > 感谢上述原项目提供的产品思路与前端实现。
 >
