@@ -1,0 +1,3 @@
+[lint]
+# Keep the verification gate stable across Ruff releases.
+select = ["E4", "E7", "E9", "F"]

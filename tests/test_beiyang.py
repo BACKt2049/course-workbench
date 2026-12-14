@@ -59,6 +59,52 @@ class Beiyang(unittest.TestCase):
     def fetch(self):
         return ingestion.fetch(self.store, self.client, None, {}, 24, 25, 0)[0]
 
+    def test_failed_pagination_preserves_cursor_and_retry_collects_every_message(self):
+        from datetime import datetime, timedelta
+
+        with patch("bridge.providers.time.time", return_value=1):
+            self.choose()
+        base = datetime(2026, 1, 1, 12)
+        messages = [dict(seq=i + 1, time=(base + timedelta(seconds=i)).isoformat(), content=f"消息 {i}")
+                    for i in range(121)]
+        # A source can return newest messages first; a partial page is not a safe watermark.
+        messages.reverse()
+        failed = True
+
+        def page(key, limit, offset, start_time, **kwargs):
+            nonlocal failed
+            eligible = [m for m in messages if datetime.fromisoformat(m["time"]).timestamp() >= start_time]
+            if offset and failed:
+                failed = False
+                raise TimeoutError("synthetic failure")
+            return eligible[offset:offset + limit]
+
+        self.client.get_messages = page
+        first = self.fetch()
+        self.assertEqual(first["saved"], 120)
+        self.assertEqual(len(first["failed_fetch"]), 1)
+        with self.store._connect() as db:
+            self.assertEqual(db.execute("SELECT fetch_ts, fetch_seq FROM sources").fetchone()[:], (0, 0))
+        self.assertEqual(self.fetch()["saved"], 1)
+        self.assertEqual(self.fetch()["saved"], 0)
+        with self.store._connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM source_events").fetchone()[0], 121)
+
+    def test_revocation_during_fetch_does_not_commit_cursor(self):
+        with patch("bridge.providers.time.time", return_value=1):
+            self.choose()
+
+        def page(key, **kwargs):
+            self.choose(1, revision=2, selected=False)
+            return [dict(seq=1, time="2026-01-01 12:00:00", content="消息")]
+
+        self.client.get_messages = page
+        result = self.fetch()
+        self.assertEqual(len(result["failed_fetch"]), 1)
+        with self.store._connect() as db:
+            self.assertEqual(db.execute("SELECT fetch_ts, fetch_seq FROM sources").fetchone()[:], (0, 0))
+            self.assertEqual(db.execute("SELECT count(*) FROM source_events").fetchone()[0], 0)
+
     def run_queue(self, invoke=None):
         return extraction.run_queue(
             self.store,

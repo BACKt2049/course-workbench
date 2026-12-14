@@ -464,16 +464,22 @@ def fetch(store, client, config, watermarks, initial_hours, max_sessions, lookba
                         ):
                             raise Conflict()
                         saved = stage(db, sid, allowed, storage=status.get("wechatDbSrcPath"))
-                        db.execute(
-                            "UPDATE sources SET fetch_ts=?,fetch_seq=?,last_fetch=?,error='' WHERE source_id=?",
-                            (ts, seq, now(), sid),
-                        )
                     result["saved"] += saved
                     offset += len(page)
                     if len(page) < 120:
                         break
-            if policy["history"]:
-                with store.service.transaction() as db:
+            # Pages are staged independently, but the watermark is safe only after
+            # every page and history window completed. Replays are deduplicated.
+            with store.service.transaction() as db:
+                current = db.execute("SELECT revision,fetch_ts,fetch_seq FROM sources WHERE source_id=?", (sid,)).fetchone()
+                if (settings != rule(db, "wechat", account) or not current
+                        or tuple(current) != (row["revision"], row["fetch_ts"], row["fetch_seq"])):
+                    raise Conflict()
+                db.execute(
+                    "UPDATE sources SET fetch_ts=?,fetch_seq=?,last_fetch=?,error='' WHERE source_id=?",
+                    (ts, seq, now(), sid),
+                )
+                if policy["history"]:
                     db.execute(
                         """UPDATE sources SET policy=json_remove(policy,'$.history')
                                WHERE source_id=? AND revision=?""",
