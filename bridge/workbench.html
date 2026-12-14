@@ -1,0 +1,1398 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#014c83" />
+  <title>北洋工作台 4.0</title>
+  <link rel="icon" href="/icon.svg" />
+  <link rel="stylesheet" href="/tju/theme.css" />
+  <link rel="stylesheet" href="/tju/workbench.css" />
+  <link rel="stylesheet" href="/tju/campus.css" />
+  <header class="campus-head">
+    <img class="wordmark" src="/tju/wordmark.png" alt="天津大学" />
+    <div class="product">北洋工作台<small>BEIYANG WORKBENCH</small></div>
+    <div class="motto">实事求是</div>
+  </header>
+  <div class="layout">
+    <nav id="nav" aria-label="工作台导航"></nav>
+    <main id="content">
+      <div id="connBanner" role="status" hidden>
+        <span></span> <button id="reconnect">重新连接</button>
+      </div>
+      <header class="bar">
+        <div class="chapter">
+          <h1 id="heading">今天</h1>
+          <div id="date"></div>
+        </div>
+        <div class="flex">
+          <small id="syncStamp" class="muted"></small>
+          <button id="refresh" title="只更新本机数据，不会采集消息" aria-label="刷新本地列表">刷新本地列表</button>
+          <button class="primary" id="add">新建任务</button>
+        </div>
+      </header>
+
+      <div id="subnav" hidden aria-label="当前栏目"></div>
+      <div id="hero" hidden></div>
+      <div id="campus" hidden></div>
+      <div class="columns">
+        <div>
+          <section id="focusHero" aria-label="此刻专注" hidden></section>
+          <form id="quickBar" hidden>
+            <input id="quickText" aria-label="快录任务" autocomplete="off" required
+              placeholder="按 Ctrl+K 快录：周五20:00 物理实验三 /25m 看模板 /45m 写报告">
+            <button class="primary">创建</button>
+            <div id="quickPreview" aria-live="polite"></div>
+          </form>
+          <section id="routineCard" class="panel" aria-label="今日日常打卡" hidden></section>
+          <div id="byProgress" hidden></div>
+          <div id="byTabs" role="group" aria-label="今天的任务状态" hidden>
+            <button data-state="all" aria-pressed="true">全部</button>
+            <button data-state="pending" aria-pressed="false">待完成</button>
+            <button data-state="done" aria-pressed="false">已完成</button>
+            <button id="toggleFilters" aria-expanded="false" aria-controls="tools personalFilters">筛选</button>
+          </div>
+          <div id="tools">
+            <label
+              ><input
+                id="search"
+                type="search"
+                placeholder="搜索任务或来源"
+                title="搜索任务、会话或课程"
+                aria-label="搜索任务"
+            /></label>
+            <select id="filter" aria-label="筛选来源">
+              <option value="">全部来源</option>
+              <option value="wechat">微信</option>
+              <option value="qq">QQ</option>
+              <option value="wecom">企微</option>
+              <option value="course">课程</option>
+              <option value="manual">手动</option>
+              <option value="zhihu">知乎</option>
+              <option value="import">导入</option>
+            </select>
+          </div>
+          <div id="personalFilters" class="by-between">
+            <select id="roleFilter" aria-label="筛选身份"></select>
+            <label class="by-check"><input type="checkbox" id="noDue">无截止日期</label>
+            <button data-view="sources">管理来源</button>
+          </div>
+          <div id="list"></div>
+          <button id="addInline" hidden>＋　添加一项待办</button>
+        </div>
+        <aside aria-label="任务日历">
+          <div id="byWeek" class="panel" hidden></div>
+          <div id="campusHome" hidden></div>
+          <div class="panel">
+            <div class="cal-head">
+              <h3 id="month" aria-live="polite"></h3>
+              <button data-month="-1" aria-label="上个月"></button>
+              <button data-month="0" aria-label="回到今天">今</button>
+              <button data-month="1" aria-label="下个月"></button>
+            </div>
+            <div class="days" id="days"></div>
+            <div class="legend">
+              <span>计划</span><span class="lesson">上课</span><span class="exam">考试</span><span>截止</span>
+            </div>
+          </div>
+          <div id="agenda" class="panel" aria-live="polite"></div>
+        </aside>
+      </div>
+    </main>
+  </div>
+  <dialog id="drawer">
+    <header>
+      <h2 id="title"></h2>
+      <button id="close">关闭</button>
+    </header>
+    <div id="detail"></div>
+  </dialog>
+  <div id="notice" role="status"></div>
+  <script src="/task-client.js"></script>
+  <script src="/tju/campus.js"></script>
+  <script src="/tju/personal.js"></script>
+  <script src="/tju/timer_ui.js"></script>
+  <script src="/tju/quick_bar.js"></script>
+  <script src="/tju/routines_ui.js"></script>
+  <script src="/tju/workspaces.js"></script>
+  <script>
+    "use strict";
+    const $ = (id) => document.getElementById(id);
+    const esc = (s) =>
+      String(s ?? "").replace(
+        /[&<>"']/g,
+        (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+      );
+    const icons = {
+      roles: "M8 8a4 4 0 1 1 8 0 4 4 0 0 1-8 0M4 21a8 8 0 0 1 16 0",
+      back: "M15 6l-6 6 6 6",
+      next: "M9 6l6 6-6 6",
+      clock: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2",
+      search: "M17.5 10.5a7 7 0 1 1-14 0 7 7 0 1 1 14 0M16 16l5 5",
+      refresh: "M20 10a8.5 8.5 0 0 0-15-3L3 10m0-6v6h6m-5 4a8.5 8.5 0 0 0 15 3l2-3m0 6v-6h-6",
+      add: "M5 12h14M12 5v14",
+      monitor: "M3 4h18v13H3zM8 21h8m-4-4v4",
+      course: "M2 9l10-5 10 5-10 5zM6 11v6q6 5 12 0v-6M22 9v7",
+      chat: "M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-9l-6 4v-4H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1M8 10h.2m3.8 0h.2m3.8 0h.2",
+      note: "M5 3h14v18H5zM9 9h6M9 13h4",
+      today: "M4 5h16v15H4zM8 3v4m8-4v4M4 10h16m-12 4h3",
+      inbox: "M3 13l3-9h12l3 9v6H3zm0 0h6l2 3h2l2-3h6",
+      tasks: "M9 6h11M9 12h11M9 18h11M3 6l1 1 2-2m-3 7l1 1 2-2m-3 7l1 1 2-2",
+      archive: "M3 4h18v4H3zM5 8v12h14V8m-9 5h4",
+      schedule: "M3 4h18v16H3zM3 10h18M3 15h18M9 4v16m6-16v16",
+      courses: "M2 9l10-5 10 5-10 5zM6 11v6q6 5 12 0v-6M22 9v7",
+      exams: "M6 5H4v16h16V5h-2M8 3h8v4H8zM8 13l3 3 5-6",
+      platforms: "M3 4h18v13H3zM8 21h8m-4-4v4M7 9h10m-10 4h6",
+      results: "M3 5h7l2 3h9v12H3zM8 14l3 2 5-5",
+      sources: "M5 4h14v6H5zM5 14h14v6H5zM8 7h1m-1 10h1",
+      runs: "M6 4l14 8-14 8z",
+      patrols: "M2 13h5l3-9 4 16 3-7h5",
+      routines: "M12 6v6l4 2M21 12a9 9 0 1 1-9-9",
+      workspaces: "M3 6h6l2 2h10v11H3z",
+    };
+    const labels = {
+      today: "今天",
+      routines: "日常打卡",
+      reminders: "提醒中心",
+      inbox: "待确认",
+      tasks: "全部任务",
+      workspaces: "文件与工作区",
+      archive: "归档",
+      schedule: "我的课表",
+      courses: "课程中心",
+      exams: "考试安排",
+      runs: "执行记录",
+      results: "成果验收",
+      platforms: "课程平台",
+      sources: "来源与规则",
+      roles: "身份管理",
+      patrols: "巡检状态",
+    };
+    const { status: statusText, api } = taskClient;
+    const icon = (k) => '<svg width="19" height="19" viewBox="0 0 24 24"><path d="' + icons[k] + '"/></svg>';
+    $("refresh").insertAdjacentHTML("afterbegin", icon("refresh"));
+    $("add").insertAdjacentHTML("afterbegin", icon("add"));
+    $("search").insertAdjacentHTML("beforebegin", icon("search"));
+    document.querySelector('[data-month="-1"]').innerHTML = icon("back");
+    document.querySelector('[data-month="1"]').innerHTML = icon("next");
+    let tasks = [],
+      view = "today",
+      active = "",
+      timer,
+      loadId = 0;
+
+    const embedded = location.hash.startsWith("#embedded/");
+    const schoolViews = ["schedule", "courses", "exams", "platforms"];
+    const manageViews = ["roles", "sources", "runs", "results", "patrols", "reminders", "routines", "workspaces"];
+    document.body.classList.toggle("embedded", embedded);
+    const hashView = () => location.hash.replace(/^#(?:embedded\/)?/, "");
+    if (Object.hasOwn(labels, hashView())) view = hashView();
+    const go = async (k) => {
+      view = k;
+      history.replaceState(null, "", "/" + (embedded ? "#embedded/" : "#") + k);
+      await load();
+      window.scrollTo(0, 0);
+    };
+    const campus = createCampus({
+      go,
+      openTask: async (ref, agent) => {
+        await detail(ref);
+        if (agent) {
+          const task = tasks.find((t) => t.task_uuid === ref);
+          $(task?.delivery_status === "pending" ? "personalFields" : "handoff")?.scrollIntoView({ block: "start" });
+        }
+      },
+      reload: load,
+      toast,
+    });
+    const focusUI = createFocusUI();
+    setupQuickBar();
+    const cardRoute = key => /^(?:handoff|task)\/[a-f0-9-]{36}$/.test(key);
+    async function fromCard(){
+      const ref=hashView().split("/")[1];
+      if(!/^[a-f0-9-]{36}$/.test(ref))return;
+      // Widget handoffs open over Today, matching the native sidebar selection.
+      if(view!=="today"){
+        view="today";
+        await load();
+      }
+      await detail(ref);
+      if (hashView().startsWith("task/")) return;
+      const task=tasks.find(t=>t.task_uuid===ref);
+      if($("materials"))$("materials").open=true;
+      $(task?.delivery_status==="pending"?"personalFields":"handoff")?.scrollIntoView({block:"start"});
+    }
+    async function route(key) {
+      if(!Object.hasOwn(labels,key)&&!cardRoute(key))return;
+      if($("drawer").open){
+        await saveDrawer?.();
+        await new Promise(resolve=>{
+          $("drawer").addEventListener("close",resolve,{once:true});
+          $("drawer").close();
+        });
+      }
+      if(!cardRoute(key))return go(key);
+      history.replaceState(null,"","/"+(embedded?"#embedded/":"#")+key);
+      await fromCard();
+    }
+    window.addEventListener("hashchange",()=>safely(()=>route(hashView())));
+    window.addEventListener("bridge-route",e=>safely(()=>route(e.detail)));
+    function toast(text) {
+      const n = $("notice");
+      ($("drawer").open ? $("drawer") : document.body).append(n);
+      n.textContent = text;
+      clearTimeout(timer);
+      timer = setTimeout(() => (n.textContent = ""), 4500);
+    }
+    async function safely(fn, btn) {
+      if (btn) btn.disabled = true;
+      try {
+        await fn();
+      } catch (e) {
+        if(e.status===409 && !$("drawer").open){
+          await load().catch(()=>{});
+        }
+        if(e.status===409 && active && $("drawer").open){
+          const reload=$("reloadTask")||document.createElement("button");
+          reload.id="reloadTask";
+          reload.textContent="放弃编辑并刷新";
+          reload.onclick=()=>safely(()=>detail(active));
+          $("close").before(reload);
+        }
+        toast(e.status === 401 ? "请从桌面重新打开工作台" : e.message || "连接失败，请重试");
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+    function dateKey(d = new Date()) {
+      return [
+        d.getFullYear(),
+        String(d.getMonth() + 1).padStart(2, "0"),
+        String(d.getDate()).padStart(2, "0"),
+      ].join("-");
+    }
+    const archive = (t) => t.decision === "ignored" || t.status === "cancelled" ||
+      (t.status === "done" && t.delivery_status !== "pending" && !taskClient.attention(t));
+    const confirmTask = (t) => !archive(t) && (t.decision === "candidate" || t.due_precision === "review");
+    const group = (t) => t.today_group;
+    const completedToday = t => t.status==="done" && archive(t) && t.decision!=="ignored" &&
+      (t.completed_at ? t.completed_at.slice(0,10)===dateKey() :
+        t.scheduled_date===(t.timezone==="Asia/Shanghai"?campus.data?.today:dateKey()));
+    let byState="all", expandFilters=false;
+    const filteredByUser=()=>!!($("search").value||$("filter").value||$("roleFilter").value||$("noDue").checked);
+    function displayFilters(){
+      const home=view==="today";
+      $("byTabs").hidden=$("addInline").hidden=!home;
+      $("personalFilters").hidden=$("tools").hidden=manageViews.includes(view)||(home&&!expandFilters);
+      $("toggleFilters").setAttribute("aria-expanded",String(expandFilters));
+      $("toggleFilters").textContent=(filteredByUser()?"已筛选":"筛选")+(expandFilters?" －":" ＋");
+      $("byTabs").querySelectorAll("[data-state]").forEach(b=>b.setAttribute("aria-pressed",String(byState===b.dataset.state)));
+    }
+    let month = new Date(),
+      selectedDay = "";
+    function calendarRange() {
+      const y = month.getFullYear(),
+        m = month.getMonth();
+      // Include adjacent days for the week strip across a month boundary.
+      return "?from=" + dateKey(new Date(y, m, -5)) + "&to=" + dateKey(new Date(y, m + 1, 6));
+    }
+    // Limit live DOM nodes, while search, badges and ordering still use every task.
+    const taskPages = new Map();
+    let pageFilter = "", agendaKey = "";
+    function pageOf(items, key, size) {
+      const last=Math.max(0,Math.ceil(items.length/size)-1);
+      const index=Math.max(0,Math.min(taskPages.get(key)||0,last));
+      taskPages.set(key,index);
+      const start=index*size;
+      const button=(n,label)=>`<button data-turn="${key}" data-index="${n}"
+        ${n===index?"disabled":""} aria-label="${label}">${label}</button>`;
+      const controls=last?`<div class="list-pages">
+          ${button(Math.max(0,index-1),"上一页")}
+          <span aria-live="polite">${index+1} / ${last+1}</span>
+          ${button(Math.min(last,index+1),"下一页")}
+          ${index>1?button(0,"首页"):""}${index<last-1?button(last,"末页"):""}
+        </div>`:"";
+      return {rows:items.slice(start,start+size),controls};
+    }
+    function calendar() {
+      const year = month.getFullYear(),
+        index = month.getMonth(),
+        today = dateKey();
+      const events = [];
+      const marks = new Map();
+      function markDay(day, label) {
+        if (!marks.has(day)) marks.set(day, new Set());
+        marks.get(day).add(label === "开始" ? "计划" : label);
+      }
+      for (const s of campus.data?.events || []) {
+        const day = s.day;
+        markDay(day, "上课");
+        events.push({ t: { title: s.name, slot_id: s.slot_id }, day, name: "上课", when: day + " " + s.start });
+      }
+      for (const t of tasks) {
+        if (archive(t)) continue;
+        for (const [key, name] of [
+          ["scheduled_date", "计划"],
+          ["starts_at", "开始"],
+          ["deadline", "截止"],
+        ]) {
+          const when = t[key];
+          if (!when || (key === "deadline" && t.due_precision === "review") || !/^\d{4}-\d{2}-\d{2}/.test(when))
+            continue;
+          const day = when.slice(0, 10);
+          const type = t.kind === "exam" && key !== "scheduled_date" ? "考试" : name;
+          markDay(day, type);
+          events.push({ t, day, name: type, when });
+        }
+      }
+      $("month").textContent = year + " 年 " + (index + 1) + " 月";
+      const first = (new Date(year, index, 1).getDay() + 6) % 7;
+      const length = Math.ceil((first + new Date(year, index + 1, 0).getDate()) / 7) * 7;
+      $("days").innerHTML =
+        Array.from("一二三四五六日", (c) => "<small>" + c + "</small>").join("") +
+        Array.from({ length }, (_, i) => {
+          const d = new Date(year, index, i - first + 1),
+            day = dateKey(d),
+            mark = [...(marks.get(day) || [])];
+          const classes = index !== d.getMonth() ? "out" : "";
+          const colors = { 计划: "plan", 考试: "exam", 上课: "lesson", 截止: "due" };
+          const dots = mark.length
+            ? '<span class="cal-marks">' +
+              mark.map((m) => '<i class="' + colors[m] + '"></i>').join("") +
+              "</span>"
+            : "";
+          return (
+            '<button data-day="' +
+            day +
+            '" class="' +
+            classes +
+            '" aria-label="' +
+            day +
+            (mark.length ? " 有" + mark.join("、") : "") +
+            '" aria-pressed="' +
+            (selectedDay === day) +
+            '"' +
+            (day === today ? ' aria-current="date"' : "") +
+            ">" +
+            d.getDate() +
+            dots +
+            "</button>"
+          );
+        }).join("");
+      const monthKey = dateKey(month).slice(0, 7);
+      const current = monthKey === today.slice(0, 7);
+      const sorted = events
+        .filter((e) => {
+          if (selectedDay) return e.day === selectedDay;
+          if (!current) return e.day.startsWith(monthKey);
+          if (campus.data && (e.t.slot_id || e.t.timezone === "Asia/Shanghai")) {
+            if (e.day !== campus.data.today) return e.day > campus.data.today;
+            return e.when.length < 16 || e.when.slice(11, 16) >= campus.data.now;
+          }
+          return e.day >= today && (e.name !== "计划" || e.day > today);
+        })
+        .sort((a, b) => a.when.localeCompare(b.when));
+      const nextKey=selectedDay||monthKey;
+      if(nextKey!==agendaKey)taskPages.delete("agenda");
+      agendaKey=nextKey;
+      const agenda = pageOf(selectedDay || !current ? sorted : sorted.slice(0, 4),"agenda",12);
+      const caption = selectedDay
+        ? Number(selectedDay.slice(5, 7)) + " 月 " + Number(selectedDay.slice(8)) + " 日的安排"
+        : current
+          ? "近期安排"
+          : index + 1 + " 月的安排";
+      $("agenda").innerHTML =
+        "<h3>" +
+        caption +
+        "</h3>" +
+        (agenda.rows
+          .map(({ t, day, name, when }) => {
+            const stamp =
+              (day === today ? "今天" : Number(day.slice(5, 7)) + " 月 " + Number(day.slice(8)) + " 日") +
+              " " +
+              when.slice(11, 16) +
+              (t.slot_id || t.timezone === "Asia/Shanghai" ? " 北京时间" : "");
+            return (
+              '<button class="event" ' +
+              (t.slot_id ? 'data-cp="class" data-value="' + esc(t.slot_id) : 'data-task="' + t.task_uuid) +
+              '"><small class="' +
+              (name === "截止" ? "limit" : "") +
+              '">' +
+              esc(stamp) +
+              " · " +
+              name +
+              "</small><strong>" +
+              esc(t.title) +
+              "</strong></button>"
+            );
+          })
+          .join("") ||
+          '<p class="muted">' +
+            (selectedDay ? "这一天暂无安排" : current ? "暂无即将开始或截止的任务" : "这个月暂无安排") +
+            "</p>") + agenda.controls;
+    }
+    const sections = [
+      ["今天", ["today","routines","reminders"]],
+      ["全部任务", ["tasks","inbox","workspaces","archive"]],
+      ["课表与考试", ["schedule","courses","exams"]],
+      ["AI 助手", ["results","runs"]],
+      ["设置与来源", ["sources","platforms","roles","patrols"]],
+    ];
+    const tabLabels = {...labels, tasks:"全部待办", archive:"归档与恢复", sources:"消息来源与规则", platforms:"课程平台扫码"};
+    function nav() {
+      const counts = {
+        today:tasks.filter(group).length,
+        inbox:tasks.filter(confirmTask).length,
+        results:tasks.filter(t=>t.status==="review"&&!archive(t)).length,
+      };
+      const [title, tabs] = sections.find(([,keys])=>keys.includes(view));
+      const badge = key => counts[key] ? `<span>${counts[key]}</span>` : "";
+      $("nav").innerHTML =
+        '<div class="by-brand"><img class="wordmark" src="/tju/wordmark.png" alt="天津大学"/><span>北 洋 工 作 台</span></div>' +
+        sections.map(([name, keys])=>`<button data-view="${keys[0]}" ${keys===tabs?'class="active" aria-current="page"':""}>
+          ${icon(keys[0])}${name}${badge(keys[0]==="tasks"?"inbox":keys[0])}</button>`).join("") +
+        '<footer class="muted">'+icon("monitor")+"仅在本机访问</footer>";
+      $("subnav").hidden = tabs.length===1;
+      $("subnav").innerHTML = tabs.map(key=>`<button data-view="${key}" ${key===view?'aria-current="page"':""}>
+        ${tabLabels[key]}${badge(key)}</button>`).join("");
+      $("heading").textContent = ["reminders", "routines", "workspaces"].includes(view) ? labels[view] : title;
+      $("date").textContent = new Date().toLocaleDateString("zh-CN", { dateStyle: "full" });
+      const manage = manageViews.includes(view);
+      const school = schoolViews.includes(view);
+      document.querySelector(".columns").hidden = school;
+      $("quickBar").hidden = !["today","tasks"].includes(view);
+      $("add").hidden = school || manage;
+      if (school && campus.data) $("date").textContent = campus.data.today + "　北京时间";
+      displayFilters();
+      $("content").classList.toggle("manage", manage);
+      if (!manage && !school) calendar();
+      dashboard();
+    }
+    function blank(text) {
+      const filtered = filteredByUser() || (view==="today" && byState!=="all");
+      return (
+        '<div class="panel blank">' +
+        icon(filtered ? "search" : view) +
+        "<h2>" +
+        text +
+        "</h2><p>" +
+        (filtered ? "可以试试其他关键词或来源。" : "可切换视图或刷新列表。") +
+        "</p>" +
+        (filtered
+          ? '<button id="resetFilter">清除筛选</button>'
+          : '<button data-view="tasks">查看全部任务</button>') +
+        "</div>"
+      );
+    }
+    function row(t) {
+      const sourceIcon =
+        t.source_platform === "course"
+          ? "course"
+          : ["wechat", "qq", "wecom"].includes(t.source_platform)
+            ? "chat"
+            : "note";
+      const status = t.decision === "ignored" ? "已忽略" : t.status === "todo" ? "" : statusText[t.status];
+      const tags = [taskClient.attention(t) || view==="today"&&group(t) || (t.delivery_status==="pending"?"待交付":status), ...taskClient.dates(t), t.defer_reason && "暂缓 " + t.deferred_until].filter(
+        Boolean,
+      );
+      return (
+        '<div class="row'+(completedToday(t)?" by-finished":"")+'">' +
+        (t.delivery_status === "pending" || t.status === "review" ?
+          '<span class="check pending" aria-hidden="true">·</span>' :
+          '<button class="check ' + (confirmTask(t) ? 'candidate" data-task="' :
+            (t.status === "done" ? "done" : "") + '" data-toggle="') + t.task_uuid +
+          '" aria-label="' + (confirmTask(t) ? "查看待确认任务" : t.status === "done" ? "恢复任务" : "完成任务") +
+          " " + esc(t.title) + '">' + (confirmTask(t) ? "?" : t.status === "done" ? "✓" : "") + "</button>") +
+        '<button class="body" data-task="' +
+        t.task_uuid +
+        '"><strong>' +
+        esc(t.title) +
+        '</strong><div class="meta">' +
+        personal.badges(t) + '<span class="origin tag" data-origin="'+esc(t.source_platform)+'">' +
+        icon(sourceIcon) +
+        esc((t.source_platform==="wechat"&&!t.source_title?.includes("微信")?"微信 · ":"")+(t.source_title||"本地")) +
+        "</span>" +
+        tags
+          .map(
+            (text) =>
+              '<span class="' +
+              (text.startsWith("截止") ? "limit" : "") +
+              '">' +
+              (text.startsWith("计划") ? icon("today") : /^(开始|截止)/.test(text) ? icon("clock") : "") +
+              esc(text) +
+              "</span>",
+          )
+          .join("") +
+        "</div></button>" +
+        focusUI.badge(t.task_uuid) +
+        (confirmTask(t) ? `<div class="quick-actions">${t.due_precision==="review" ? `<button data-task="${t.task_uuid}">核对日期</button>` :
+          `<button class="primary" data-decide="accept" data-ref="${t.task_uuid}">接纳</button>`}<button data-decide="ignore" data-ref="${t.task_uuid}">忽略</button></div>` : "") +
+        (!confirmTask(t) && t.status==="review" ? `<button class="primary" data-result="${t.task_uuid}">验收</button>` :
+          t.delivery_status==="pending" ? `<button class="primary" data-delivery-task="${t.task_uuid}">核对交付</button>` : "") +
+        (t.priority === "high" && !confirmTask(t) ? '<span class="tag warn">高优先级</span>' : "") +
+        (t.decision==="accepted"&&!confirmTask(t)&&!archive(t)&&t.status!=="done"?'<button class="by-codex" data-handoff="'+t.task_uuid+'">交接</button>':"") +
+        '<button class="more" data-task="' +
+        t.task_uuid +
+        '" aria-label="详情" title="查看详情">' +
+        icon("next") +
+        "</button></div>"
+      );
+    }
+    function render() {
+      displayFilters();
+      const q = $("search").value.toLowerCase(),
+        f = $("filter").value;
+      const filterKey=JSON.stringify([view,byState,q,f,$("roleFilter").value,$("noDue").checked]);
+      const changedFilter=filterKey!==pageFilter;
+      if(changedFilter){
+        for(const key of taskPages.keys())if(key!=="agenda")taskPages.delete(key);
+        pageFilter=filterKey;
+      }
+      // Keep the first visible task stable when another client inserts above it.
+      const anchor=!changedFilter && window.scrollY>0 && [...$("list").querySelectorAll(".body[data-task]")]
+        .find(b=>b.getBoundingClientRect().bottom>0 && b.getBoundingClientRect().top<innerHeight);
+      const anchorY=anchor && anchor.getBoundingClientRect().top;
+      const filtered = tasks.filter(
+        (t) =>
+          personal.filter(t) && (!f || t.source_platform === f) &&
+          (!q || [t.title, t.source_title, t.detail, t.notes, t.initiator, t.owner].join(" ").toLowerCase().includes(q)),
+      );
+      const buckets = {
+        "需优先处理":["交付冲突","已逾期","临近截止","待验收","待交付"],
+        "今天要做":["已固定","今天计划","今天开始","进行中"],
+        "待确认":["待确认"], "今日已完成":[],
+      };
+      const groups = view==="today" ? Object.keys(buckets) : [tabLabels[view]];
+      $("list").innerHTML =
+        groups
+          .map((k, groupIndex) => {
+            const items = filtered.filter((t) =>
+              view === "today"
+                ? (k==="今日已完成" ? byState!=="pending"&&completedToday(t) : byState!=="done"&&buckets[k].includes(group(t)))
+                : view === "archive"
+                  ? archive(t)
+                  : view === "inbox"
+                    ? confirmTask(t)
+                    : !archive(t),
+            );
+            if (view==="today") items.sort((a,b)=>buckets[k].indexOf(group(a))-buckets[k].indexOf(group(b)));
+            const key="tasks"+groupIndex;
+            const page=pageOf(items,key,40);
+            return items.length
+              ? '<div id="'+key+'" class="group ' +
+                  (k==="需优先处理" ? "due" : "") +
+                  '"><h3>' +
+                  k +
+                  "</h3><b>" +
+                  items.length +
+                  '</b></div><div class="panel">' +
+                  page.controls + page.rows.map(row).join("") +
+                  page.controls + "</div>"
+              : "";
+          })
+          .join("") || blank(view==="today"&&!filteredByUser()&&byState==="all"?"今天没有安排":"没有匹配的记录");
+      focusUI.tick();
+      if(anchor){
+        const next=[...$("list").querySelectorAll(".body[data-task]")].find(b=>b.dataset.task===anchor.dataset.task);
+        if(next)window.scrollBy(0,next.getBoundingClientRect().top-anchorY);
+      }
+    }
+    function reminderCenter(info) {
+      const names = {deadline:"截止", schedule:"日程", routine:"日常", attention:"待确认", artifact_review:"待验收",
+                     delivery:"交付", source_health:"来源异常"};
+      const summary = Object.entries(info.counts).filter(([,n])=>n).map(([k,n])=>names[k]+" "+n).join("　");
+      const page = pageOf(info.reminders, "reminders", 50);
+      const rows = page.rows.map(r=>{
+        const source = {wechat:"微信", qq:"QQ", wecom:"企业微信", tju:"教务系统", zhs:"知到"}[r.source_id];
+        const link = r.task_id ? `data-task="${esc(r.task_id)}"` :
+          String(r.source_id || "").startsWith("routine:") ? 'data-view="today"' :
+          `data-view="${["tju","zhs"].includes(r.source_id)?"platforms":r.source_id==="wechat"?"patrols":"sources"}"`;
+        return `<div class="row"><button class="body" ${link}>
+          <strong>${esc(r.label)} · ${esc(source || r.title)}</strong>
+          ${esc(r.suggestion)}<br><small>${esc(r.trigger_at)}${r.last_error?" · "+esc(r.last_error)+"，等待重试":""}</small>
+          </button><div class="quick-actions">
+          <button data-reminder="${esc(r.id)}" data-op="snooze">推迟 30 分钟</button>
+          <button data-reminder="${esc(r.id)}" data-op="ack">已查看</button></div></div>`;
+      }).join("");
+      $("list").innerHTML = `<p class="muted" role="status">${info.quiet?"免打扰中，桌面通知已暂停。　":""}
+        ${summary || "暂无待查看提醒"}</p><div class="panel" id="reminders">${rows}</div>${page.controls}`;
+    }
+    let versionSeq, manageSnapshot="";
+    function syncStamp(status) {
+      $("syncStamp").textContent=status.sync ?
+        (status.sync.status==="error"?"同步异常 ":"最近同步 ")+status.sync.synced_at.slice(5,16) : "暂无同步记录";
+    }
+    async function load(version) {
+      const id = ++loadId;
+      // Read the sequence first so concurrent writes always trigger another check.
+      const stamp = version?.seq != null ? version : await api("version");
+      if (id !== loadId) return;
+      focusUI.calibrate(stamp.server_time);
+      const [data, roles, status, state, routineData] = await Promise.all([
+        api("tasks"), api("roles"), api("sync-status"), api("timer/state"), api("routines"),
+      ]);
+      if (id !== loadId) return;
+      tasks = data.tasks;
+      syncStamp(status);
+      personal.init(roles);
+      await campus.load(view, schoolViews.includes(view) ? null : calendarRange()).catch((e) => {
+        if (schoolViews.includes(view) || e.status === 401 || e instanceof TypeError) throw e;
+        toast("课表加载失败，请刷新重试");
+      });
+      if (id !== loadId) return;
+      nav();
+      focusUI.sync(state);
+      routineUI.sync(routineData);
+      versionSeq = stamp.seq;
+      connectionRestored();
+      if (schoolViews.includes(view)) return;
+      if (!manageViews.includes(view)) return render();
+      if(view==="roles")return personal.manageRoles();
+      if(view==="routines")return routineUI.renderManager();
+      if(view==="workspaces") {
+        const ws = await api("workspaces/overview");
+        if (id !== loadId) return;
+        manageSnapshot = JSON.stringify(ws);
+        return workspaceUI.render(ws);
+      }
+      const info = await api(view);
+      if (id !== loadId) return;
+      manageSnapshot=JSON.stringify(info);
+      if(view==="reminders")return reminderCenter(info);
+      const rows = info[view]
+        .map((r) => {
+          if (view === "sources")
+            return (
+              '<div class="row"><button class="body" data-source="' +
+              r.source_id +
+              '"><strong>' +
+              esc(r.name) +
+              "</strong>" +
+              esc(({wechat:"微信",wecom:"企业微信",qq:"QQ"})[r.provider]||r.provider) +
+              " · " +
+              esc(r.policy.collection==="on"&&!r.enabled?"未选择":statusText[r.policy.collection]) +
+              " · 积压 " +
+              r.pending +
+              " · 最近消息 " +
+              esc(r.latest_message || "无") +
+              " · 最近拉取 " +
+              esc(r.last_fetch || "无") +
+              " · 最近处理 " +
+              esc(r.last_processed || "无") +
+              " " +
+              esc(r.error) +
+              '</button><button data-source="' +
+              r.source_id +
+              '">规则与预览</button></div>'
+            );
+          if (view === "results")
+            return (
+              '<div class="row"><button class="body" data-result="' +
+              esc(r.task_id) +
+              '"><strong>' +
+              esc(tasks.find((t) => t.task_uuid === r.task_id)?.title || "任务成果") +
+              "　/　" +
+              esc(r.path.split("/").pop()) +
+              "</strong>" +
+              esc(r.created_at) +
+              " · " +
+              esc(statusText[r.action]) +
+              " · v" +
+              r.input_revision +
+              " · " +
+              esc(statusText[r.verification] || r.verification) +
+              " · " +
+              esc(statusText[r.decision] || r.decision) +
+              "</button></div>"
+            );
+          if (view === "runs")
+            return (
+              '<div class="row"><button class="body" data-task="' +
+              r.task_id +
+              '"><strong>' +
+              esc(tasks.find((t) => t.task_uuid === r.task_id)?.title) +
+              "</strong>" +
+              r.created_at +
+              " · " +
+              esc(statusText[r.action] || r.action) +
+              " · v" +
+              r.input_revision +
+              " · " +
+              esc(statusText[r.status]) +
+              (r.stale ? " · 输入已过期" : "") +
+              "</button></div>"
+            );
+          return (
+            '<div class="row"><div><strong>' +
+            esc(r.started_at) +
+            " · " +
+            (r.offline
+              ? "数据源离线"
+              : r.refresh_failed
+                ? "刷新失败，使用已有快照"
+                : !r.ok
+                  ? "部分失败"
+                  : r.pending
+                    ? "还有积压"
+                    : r.added_count
+                      ? "已生成任务"
+                      : r.saved
+                        ? "没有符合规则的任务"
+                        : "没有新消息") +
+            "</strong><p>检查 " +
+            r.sessions_checked +
+            " 个会话 · 拉取 " +
+            r.fetched +
+            " 条 · 保存 " +
+            r.saved +
+            " 条 · 过滤 " +
+            r.filtered_count +
+            " 条 · 排除 " +
+            r.excluded +
+            " 个 · 未覆盖 " +
+            r.uncovered.length +
+            " 个</p><p>已处理候选 " +
+            r.candidate_count +
+            " 项 · 新增 " +
+            r.added_count +
+            " 项 · 待处理 " +
+            r.pending +
+            " 条消息 · 死信 " +
+            (r.dead_letter_count || 0) +
+            " 批 · 已识别未写入 " +
+            (r.remaining_items || 0) +
+            " 项</p><small>提炼 " +
+            r.latency_ms +
+            " ms · 成功 " +
+            r.successful_sources +
+            " 个来源 · 拉取失败 " +
+            r.failed_fetch.length +
+            " 个 · 提炼失败 " +
+            r.llm_errors.length +
+            " 个 · " +
+            esc(r.run_id) +
+            "</small></div></div>"
+          );
+        })
+        .join("");
+      $("list").innerHTML =
+        (view === "patrols"
+            ? '<p class="muted">最后提交任务 ' + esc(info.last_task || "暂无") + " · 在桌面端启动巡检或重试</p>"
+            : "") + (rows ? '<div class="panel">' + rows + "</div>" : blank("暂无记录"));
+      if(view==="sources")await personal.sources();
+    }
+    function input(k, label, value = "", large = false) {
+      return (
+        "<label>" +
+        label +
+        (large
+          ? '<textarea rows="3" id="f-' + k + '">' + esc(value) + "</textarea>"
+          : '<input id="f-' + k + '" value="' + esc(value) + '">') +
+        "</label>"
+      );
+    }
+    function choice(k, label, options, value) {
+      return (
+        "<label>" +
+        label +
+        '<select id="f-' +
+        k +
+        '">' +
+        Object.entries(options)
+          .map(
+            ([v, n]) =>
+              '<option value="' + v + '" ' + (v === value ? "selected" : "") + ">" + esc(n) + "</option>",
+          )
+          .join("") +
+        "</select></label>"
+      );
+    }
+    let saveDrawer = null, drawerDirty = null, detailRequest = 0;
+    function panel(title, html) {
+      saveDrawer = drawerDirty = null;
+      $("reloadTask")?.remove();
+      $("notice").textContent = "";
+      $("detail").onclick = null;
+      $("title").textContent = title;
+      $("detail").innerHTML = html;
+      if (!$("drawer").open) $("drawer").showModal();
+      $("drawer").scrollTop = 0;
+    }
+    function link(id) {
+      history.replaceState(null, "", (id ? "/tasks/" + id : "/") + location.hash);
+    }
+    function dateTimeFields(key, label, raw="") {
+      const match = /^(\d{4}-\d\d-\d\d)(?:[ T](\d\d:\d\d)(?::\d\d)?)?$/.exec(raw);
+      if (raw && !match) return input(key, label+"（原始时间）", raw);
+      return `<div class="time-pair"><label>${label}<input type="date" id="f-${key}" value="${match?.[1]||""}"></label>
+        <label>时间（可选）<input type="time" id="clock-${key}" value="${match?.[2]||""}"></label></div>`;
+    }
+    async function detail(id, expanded="") {
+      const ticket=++detailRequest;
+      const t = id ? (await api("tasks/" + id)).task : { revision: 0 };
+      const base = "tasks/" + id + "/";
+      const [src, ev, historyItems, files, suggestions] = id
+        ? await Promise.all(
+            ["sources", "evidence", "history", "attachments", "suggestions"].map((k) =>
+              api(base + k).then((d) => d[k]),
+            ),
+          )
+        : [[], [], [], [], []];
+      if (ticket!==detailRequest) return;
+      active = id;
+      link(id);
+      const edit =
+        input("title", "任务名称", t.title) +
+        `<label>计划日<input id="f-scheduled_date" type="date" value="${esc(t.scheduled_date)}"></label>
+        <div class="quick-dates">${["今天","明天","本周五","清除"].map((d,i)=>`<button data-date="${i}">${d}</button>`).join("")}</div>` +
+        dateTimeFields("starts_at","开始日期",t.starts_at)+dateTimeFields("deadline","截止日期",t.deadline)+
+        (id ? `<section id="timerDetail" data-timer-id="${id}"></section>` : "") +
+        input("detail","简要要求",t.detail,true)+input("notes","备注与验收标准",t.notes,true);
+      const extra = '<div class="flex">' +
+        input("initiator", "发起人", id?t.initiator:"自己") +
+        input("owner", "负责人", t.owner) +
+        choice("priority", "优先级", { high: "高", normal: "普通", low: "低" }, t.priority || "normal") +
+        "</div>";
+      const evidence = ev
+        .map(
+          (e) =>
+            '<div class="muted">' +
+            esc(e.name) +
+            " · " +
+            esc(e.is_self ? "我" : e.sender || "未知发送者") +
+            " · " +
+            esc(e.sent_at) +
+            '</div><div class="note">' +
+            esc(e.body).replace(esc(e.fragment), () => "<mark>" + esc(e.fragment) + "</mark>") +
+            "</div>",
+        )
+        .join("");
+      const course = src
+        .map((s) => {
+          const m = JSON.parse(s.metadata);
+          return m.title
+            ? '<div class="note">' +
+                esc(m.title) +
+                "\n" +
+                esc(m.detail) +
+                "\n" +
+                esc(m.starts_at || m.deadline) +
+                (m.seat ? " · 座位 " + esc(m.seat) : "") +
+                "\n" +
+                esc((m.attachments || []).map((a) => a.name).join("、")) +
+                "\n" +
+                esc(m.url) +
+                "</div>"
+            : "";
+        })
+        .join("");
+      const actions = Object.entries(
+        archive(t)
+          ? { restore: "恢复" }
+          : t.decision === "candidate"
+            ? { accept: "接纳", ignore: "忽略" }
+            : t.delivery_status === "pending"
+              ? { start: "重新开始", snooze: "推迟提醒", cancel: "取消任务", ignore: "忽略" }
+              : { complete: "完成", start: "开始", snooze: "推迟提醒", cancel: "取消任务", ignore: "忽略" },
+      )
+        .map(([a, l]) => '<button data-action="' + a + '">' + l + "</button>");
+      panel(
+        id ? "任务详情" : "新建任务",
+        edit +
+          '<div class="flex task-actions"><button id="save">保存</button>' +
+          (id ? actions.shift() : "") + '</div>' +
+          '<div id="handoff"></div><div id="progress"></div>' +
+          '<details id="taskMore"><summary>更多信息与交付 <span id="attention"></span></summary>' +
+          extra + '<div class="by-chips" id="taskRoles">'+personal.roleChecks(t.roles)+'</div>' +
+          (id ? '<div class="flex">'+actions.join("")+'</div>' : "") +
+          (id
+            ? "<section><h3>来源与原文</h3><p>" +
+              esc(t.source_title) +
+              (t.source_platform === "course"
+                ? " · 平台状态 " + esc(statusText[t.submission_status] || "未知")
+                : "") +
+              "</p>" +
+              (evidence || course ? evidence + course : "未保存原文或证据已过期") +
+              suggestions
+                .map(
+                  (x) =>
+                    "<p>同名任务 " +
+                    esc(x.source_title) +
+                    ' <button data-link="' +
+                    x.task_uuid +
+                    '">关联</button></p>',
+                )
+                .join("") +
+              "</section>" +
+              '<div id="personalFields"></div></details><details id="cli"><summary>高级 · CLI 独立执行</summary><p class="muted">材料 ' +
+              esc(files.map((f) => f.workspace_name||f.name).join("、") || "暂无，可从桌面添加") +
+              '</p><div class="flex"><button id="export">准备工作区</button>' +
+              choice(
+                "action",
+                "Codex CLI",
+                { draft: "生成初稿", explain: "解释任务", organize: "整理材料", check: "检查成果" },
+                "draft",
+              ) +
+              '<button id="run">执行</button></div></details>' +
+              "<details><summary>变更历史</summary>" +
+              historyItems
+                .map(
+                  (r) =>
+                    "<details><summary>v" +
+                    r.revision +
+                    " · " +
+                    esc(({create:"新建",edit:"修改",attach:"添加材料",roles:"更新身份",delivery:"设置交付",
+                      "link-evidence":"关联原消息","delivery-delivered":"微信交付","delivery-candidate":"待核实交付",
+                      "delivery-confirmed":"确认交付","confirm-delivery":"确认交付","revoke-delivery":"撤销交付",
+                      "dismiss-delivery":"忽略交付提示",accepted:"验收通过",rejected:"退回成果",
+                      complete:"完成工作",start:"开始工作",restore:"恢复",sync:"同步课程"})[r.operation] || r.operation) +
+                    " · " +
+                    esc(r.created_at) +
+                    "</summary><pre>" +
+                    esc(JSON.stringify(JSON.parse(r.changes), null, 2)) +
+                    "</pre></details>",
+                )
+                .join("") +
+              "</details>"
+            : "</details>"),
+      );
+      $("title").dataset.revision=t.revision;
+      $("taskMore").open=expanded==="more"||t.delivery_status==="pending";
+      $("detail").querySelectorAll("[data-date]").forEach(button=>button.onclick=()=>{
+        const d=new Date(), i=Number(button.dataset.date);
+        d.setDate(d.getDate()+[0,1,4-(d.getDay()+6)%7,0][i]);
+        $("f-scheduled_date").value=i===3?"":dateKey(d);
+      });
+      const inputs = ["title","detail","notes","scheduled_date","starts_at","deadline","priority","owner","initiator"];
+      function readField(k) {
+        const date=$("f-"+k).value, time=$("clock-"+k)?.value;
+        if(time&&!date)throw Error("请为时间选择对应日期");
+        return time ? date+" "+time : date;
+      }
+      for(const k of ["starts_at","deadline"]) {
+        const clock=$("clock-"+k);
+        if(clock)$("f-"+k).onchange=e=>{if(!e.target.value)clock.value=""};
+      }
+      const original=Object.fromEntries(inputs.map(k=>[k,readField(k)]));
+      let saving;
+      function changes() {
+        const body={};
+        for(const k of inputs) {
+          const v=readField(k);
+          if(!id || v!==original[k])body[k]=v;
+        }
+        const identities=personal.checks("identity").sort();
+        if(JSON.stringify(identities)!==JSON.stringify(t.roles||[]))body.roles=identities;
+        return body;
+      }
+      drawerDirty=()=>Object.keys(changes()).length>0;
+      async function commit() {
+        const body=changes();
+        if(!Object.keys(body).length)return t;
+        const {task}=await api(id?"tasks/"+id:"tasks",id?"PATCH":"POST",{expected_revision:t.revision,...body});
+        Object.assign(t,task);
+        if(ticket===detailRequest) {
+          Object.assign(original,body);
+          $("title").dataset.revision=t.revision;
+          personal.refreshSummary(t);
+          await load();
+        }
+        return task;
+      }
+      async function flush() {
+        // Also save edits made while a previous PATCH was awaiting its response.
+        do {
+          if (!saving) saving=commit().finally(()=>{saving=null});
+          await saving;
+          if(ticket!==detailRequest)throw Error("任务已切换");
+        } while (id && drawerDirty());
+        return t;
+      }
+      if (id) {
+        saveDrawer = flush;
+        $("timerDetail").onSaved = (before, updated) => {
+          if (before.task_uuid !== id || before.revision !== t.revision) return;
+          Object.assign(t, updated);
+          $("title").dataset.revision = t.revision;
+          personal.refreshSummary(t);
+        };
+        focusUI.drawDetail();
+      }
+      const mutation = async (suffix, values) => {
+        const expanded=$("taskMore").open?"more":"";
+        await flush();
+        const res = await api(base + suffix, "POST", { expected_revision: t.revision, ...values });
+        await load();
+        if(ticket===detailRequest)await detail(id,expanded);
+        return res;
+      };
+      $("save").onclick=e=>safely(async()=>{
+        const saved=await flush();
+        if(!id)await detail(saved.task_uuid);
+        toast("已保存");
+      },e.currentTarget);
+      if (!id) return;
+      $("detail").onclick = (e) => {
+        const button=e.target.closest("[data-action],[data-link],[data-cancel],[data-review]");
+        if(!button)return;
+        safely(async () => {
+          const d=button.dataset;
+          if (d.action) await mutation("actions", { action: d.action });
+          if (d.link)
+            await mutation("actions", {
+              action: "link",
+              other: d.link,
+              other_revision: tasks.find((t) => t.task_uuid === d.link).revision,
+            });
+          if (d.cancel) {
+            await flush();
+            await api("runs/" + d.cancel + "/cancel", "POST", { expected_revision: t.revision });
+            await progress();
+          }
+          if (d.review) await mutation("review", { artifact_id: d.review, accept: d.accept === "yes" });
+        }, button);
+      };
+      await personal.extend(t,files,ev,mutation,flush);
+      if(ticket!==detailRequest)return;
+      $("openMaterials").onclick = (e) =>
+        safely(async () => {
+          await flush();
+          const r=await api(base+"workspace","POST",{expected_revision:t.revision,open:true,primary_role:$("f-primary")?.value});
+          if(ticket===detailRequest)$("workspacePath").textContent=r.path;
+        },e.target);
+      $("export").onclick = (e) =>
+        safely(async () => {
+          await flush();
+          const r = await api(base + "workspace", "POST", { expected_revision: t.revision, primary_role:$("f-primary")?.value });
+          if(ticket===detailRequest)$("workspacePath").textContent=r.path;
+          toast(r.conflicts?.length ? "已保留手改文件，新版本另存为 " + r.conflicts.join("、") : r.path);
+        }, e.target);
+      $("run").onclick = (e) =>
+        safely(async () => {
+          await flush();
+          await api(base + "runs", "POST", { expected_revision: t.revision, action: $("f-action").value });
+          await progress();
+        }, e.target);
+      await progress();
+    }
+    async function progress() {
+      const id = active;
+      if (!id) return;
+      const ticket=detailRequest;
+      const [runs, files, latest] = await Promise.all(
+        ["runs", "artifacts", ""].map((k) => api("tasks/" + id + (k ? "/" + k : ""))),
+      );
+      if (ticket!==detailRequest || active !== id || !$("progress")) return;
+      const stale = Number($("title").dataset.revision) !== latest.task.revision;
+      const signature=JSON.stringify([stale,runs.runs,files.artifacts]);
+      if ($("progress").dataset.signature===signature)return;
+      $("progress").dataset.signature=signature;
+      const attention=stale || files.artifacts.some(a=>a.decision==="pending") ||
+        runs.runs.some(r=>["queued","running"].includes(r.status));
+      const opened=$("runStatus")?.open || attention;
+      $("progress").innerHTML =
+        (runs.runs.length || files.artifacts.length || stale ?
+          `<details id="runStatus" ${opened?"open":""}><summary>${attention?"成果与进度 · 请查看":"成果与进度"}</summary>` : "") +
+        (stale
+          ? '<button data-result="' + id + '">任务已更新，重新载入后验收</button>'
+          : "") +
+        runs.runs
+          .map(
+            (r) =>
+              '<div class="note">输入 v' +
+              r.input_revision +
+              " · " +
+              esc(statusText[r.status]) +
+              " " +
+              esc(r.error) +
+              " " +
+              (["queued", "running"].includes(r.status)
+                ? '<button data-cancel="' + r.run_id + '">取消执行</button>'
+                : "") +
+              "\n" +
+              esc(r.progress) +
+              "</div>",
+          )
+          .join("") +
+        files.artifacts
+          .map(
+            (a) =>
+              "<p>" +
+              esc(a.path) +
+              " · " +
+              esc(statusText[a.verification] || a.verification) +
+              " · " +
+              esc(statusText[a.decision] || a.decision) +
+              (!stale && a.decision === "pending" && a.verification === "verified"
+                ? ' <button data-review="' +
+                  a.artifact_id +
+                  '" data-accept="yes">验收</button> <button data-review="' +
+                  a.artifact_id +
+                  '">退回</button>'
+                : "") +
+              "</p>",
+          )
+          .join("") + (runs.runs.length || files.artifacts.length || stale ? "</details>" : "");
+    }
+    async function source(id) {
+      const s = await api("sources/" + id),
+        messages = (await api("sources/" + id + "/messages")).messages,
+        p = s.policy;
+      active = "";
+      link("");
+      const fields = {
+        collection: ["采集", { on: "启用", paused: "暂停", excluded: "排除" }],
+        priority: ["优先级", { normal: "普通", focus: "特别关注" }],
+        mode: ["内容", { related: "与我相关", list: "本人清单", course: "课程通知", quiet: "低打扰" }],
+        model: ["模型", { configured: "使用已配置模型", local: "仅本地" }],
+        reminder: ["提醒", { normal: "正常", mute: "静音", deadline: "仅明确截止" }],
+      };
+      panel(
+        s.name,
+        personal.presets()+'<details id="advancedPolicy"><summary>高级设置（按需展开）</summary>'+
+        Object.entries(fields)
+          .map(([k, [name, options]]) => choice(k, name, options, p[k]))
+          .join("") +
+          input("keywords", "关键词（空格分隔）", p.keywords) +
+          input("prompt", "自定义提示", p.prompt, true) +
+          '<div class="flex">' +
+          input("retain_days", "保留快照天数", p.retain_days) +
+          input("batch_size", "每批上限", p.batch_size) +
+          "</div>" +
+          input("timezone", "消息时区（local 或 Asia/Shanghai 等）", p.timezone) +
+          choice("auto_list", "本人清单", { true: "直接接纳", false: "放入待确认" }, String(p.auto_list)) +
+          choice(
+            "attachments",
+            "工作区材料",
+            { true: "允许带入已选材料", false: "禁止带入材料" },
+            String(p.attachments),
+          ) +
+          '<section><h3>测试规则</h3><p class="muted">仅预览。命中语义提炼时会调用本来源允许的模型。</p>' +
+          choice(
+            "event",
+            "选择消息",
+            Object.fromEntries(messages.map((m) => [m.event_id, m.body.slice(0, 60)])),
+            "",
+          ) +
+          '<button id="preview">预览提炼结果</button><pre id="sample"></pre><pre id="proposal"></pre></section></details><button class="primary" id="savePolicy">保存规则</button>',
+      );
+      personal.bindPresets();
+      const read = () => ({
+        ...Object.fromEntries(
+          [...Object.keys(fields), "keywords", "prompt", "timezone"].map((k) => [k, $("f-" + k).value]),
+        ),
+        retain_days: Number($("f-retain_days").value),
+        batch_size: Number($("f-batch_size").value),
+        auto_list: $("f-auto_list").value === "true",
+        attachments: $("f-attachments").value === "true",
+      });
+      $("savePolicy").onclick = (e) =>
+        safely(async () => {
+          $("notice").textContent="";
+          const saved=await api("sources/" + id, "PATCH", { expected_revision: s.revision, ...read() });
+          s.revision=saved.revision;
+          await load();
+          toast("规则已保存");
+        }, e.target);
+      $("f-event").onchange = () => {
+        $("sample").textContent = messages.find((m) => m.event_id === $("f-event").value)?.body || "无可用原文";
+      };
+      $("f-event").onchange();
+      $("preview").onclick = (e) =>
+        safely(async () => {
+          const d = await api("sources/" + id + "/preview", "POST", {
+            expected_revision: s.revision,
+            event_id: $("f-event").value,
+            policy: read(),
+          });
+          $("proposal").textContent = [
+            ...d.reasons,
+            d.model_used ? "调用了允许的模型" : "本地规则处理",
+            "预览 " + d.tasks.length + " 项",
+            ...d.tasks.map((t, i) =>
+              [
+                i + 1 + ". " + t.title,
+                ...taskClient.dates(t),
+                t.decision === "candidate" ? "待确认" : "接纳",
+              ].join(" · "),
+            ),
+          ].join("\n");
+        }, e.target);
+    }
+    document.addEventListener("click", (e) => {
+      const d = e.target.closest("button")?.dataset;
+      if (!d) return;
+      safely(async () => {
+        if(d.reminder){
+          await api("reminders/"+encodeURIComponent(d.reminder)+"/"+d.op, "POST", {});
+          await load();
+          return;
+        }
+        if(d.turn){
+          taskPages.set(d.turn,Number(d.index));
+          if(d.turn==="agenda")calendar();
+          else if(d.turn==="reminders")reminderCenter(JSON.parse(manageSnapshot));
+          else render();
+          $(d.turn)?.scrollIntoView({block:"start"});
+          return;
+        }
+        if (d.month !== undefined || d.day) {
+          if (d.day) {
+            selectedDay = selectedDay === d.day ? "" : d.day;
+            month = new Date(d.day + "T12:00:00");
+          } else {
+            selectedDay = "";
+            month = Number(d.month)
+              ? new Date(month.getFullYear(), month.getMonth() + Number(d.month), 1)
+              : new Date();
+          }
+          await load();
+          if (d.day)
+            $("days")
+              .querySelector('[data-day="' + d.day + '"]')
+              ?.focus({ preventScroll: true });
+          return;
+        }
+        if (e.target.id === "resetFilter" || e.target.id === "showUnscheduled") {
+          byState="all";
+          $("noDue").checked=false;
+          $("roleFilter").value = $("search").value = $("filter").value = "";
+          if(e.target.id==="showUnscheduled")return go("tasks");
+          render();
+          return;
+        }
+        if(d.state){
+          byState=d.state;
+          render();
+          return;
+        }
+        if (d.view) {
+          if(d.view==="today"&&view!=="today"&&filteredByUser())expandFilters=true;
+          await go(d.view);
+        }
+        if (d.result) {
+          if ($("detail").contains(e.target) && drawerDirty?.() && !confirm("重新载入将放弃当前未保存的编辑。继续吗？")) return;
+          await detail(d.result);
+          if($("runStatus"))$("runStatus").open=true;
+          $("progress").scrollIntoView({ block: "center" });
+        }
+        if (d.deliveryTask) {
+          await detail(d.deliveryTask);
+          $("personalFields")?.scrollIntoView({ block: "start" });
+        }
+        if (d.handoff) {
+          await detail(d.handoff);
+          if($("materials"))$("materials").open=true;
+          $("handoff")?.scrollIntoView({block:"start"});
+        }
+        if (d.task) {
+          if ($("detail").contains(e.target)) await saveDrawer?.();
+          await detail(d.task);
+        }
+        if (d.source) await source(d.source);
+        if (d.decide) {
+          const t=tasks.find(task=>task.task_uuid===d.ref);
+          await api("tasks/"+d.ref+"/actions","POST",{expected_revision:t.revision,action:d.decide});
+          await load();
+        }
+        if (d.toggle) {
+          const t = tasks.find((t) => t.task_uuid === d.toggle);
+          await api("tasks/" + d.toggle + "/actions", "POST", {
+            expected_revision: t.revision,
+            action: t.status === "done" ? "restore" : "complete",
+          });
+          await load();
+        }
+      });
+    });
+    $("drawer").onclose = () => {
+      const needsRefresh=active && $("progress")?.querySelector("[data-result]");
+      ++detailRequest;
+      saveDrawer=drawerDirty=null;
+      active = "";
+      if(cardRoute(hashView()))history.replaceState(null,"","/"+(embedded?"#embedded/":"#")+view);
+      link("");
+      $("detail").onclick = null;
+      if(needsRefresh)safely(load);
+    };
+    $("addInline").onclick=$("add").onclick = () => safely(() => detail(""));
+    $("toggleFilters").onclick=()=>{
+      expandFilters=!expandFilters;
+      displayFilters();
+      if(expandFilters)$("search").focus();
+    };
+    $("close").onclick = () => safely(async()=>{
+      await saveDrawer?.();
+      $("drawer").close();
+    },$("close"));
+    $("drawer").oncancel=e=>{e.preventDefault();$("close").click()};
+    $("search").oninput = render;
+    $("roleFilter").onchange = $("noDue").onchange = $("filter").onchange = render;
+    $("refresh").onclick = () => safely(load,$("refresh"));
+    const refreshAfterSync=()=>load().catch(connectionLost);
+    window.addEventListener("bridge-sync", () => {
+      if ($("drawer").open) {
+        $("drawer").addEventListener("close",refreshAfterSync,{once:true});
+      } else if ($("connBanner").hidden) refreshAfterSync();
+    });
+    let polling = false, failures = 0, retryTimer, pendingInitialRoute = true;
+    function connectionRestored() {
+      failures = 0;
+      clearTimeout(retryTimer);
+      retryTimer = null;
+      $("connBanner").hidden = true;
+    }
+    async function runInitialRoute() {
+      if (!pendingInitialRoute) return;
+      pendingInitialRoute = false;
+      if (cardRoute(hashView())) return fromCard();
+      if (location.pathname.startsWith("/tasks/")) await detail(location.pathname.split("/")[2]);
+    }
+    function reconnect() {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+      resume();
+    }
+    function connectionLost(error) {
+      const banner = $("connBanner");
+      banner.querySelector("span").textContent = error.status === 401 ?
+        "本地工作台会话已刷新，请点击重新连接或从桌面重新打开" : "本地服务连接中断，正在自动重连…";
+      banner.hidden = false;
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(reconnect, [2500, 5000, 10000][Math.min(failures++, 2)]);
+    }
+    safely(async () => {
+      try {
+        await load();
+      } catch (error) {
+        return connectionLost(error);
+      }
+      await runInitialRoute();
+    });
+    async function pollWorkbench() {
+      if (document.hidden && !focusUI.hasPip() && !window.documentPictureInPicture?.window) return;
+      if (retryTimer) return;
+      try {
+        const id = loadId;
+        const version = await api("version");
+        focusUI.calibrate(version.server_time);
+        focusUI.tick();
+        if ((!failures && version.seq === versionSeq) || id !== loadId || campus.busy()) return;
+        await load(version);
+        if (active && $("drawer").open) await progress();
+        await runInitialRoute();
+      } catch (error) {
+        connectionLost(error);
+      }
+    }
+    function resume() {
+      focusUI.tick();
+      if (polling) return;
+      polling = true;
+      pollWorkbench().finally(() => { polling = false; });
+    }
+    $("reconnect").onclick = reconnect;
+    setInterval(resume, 2500);
+    window.addEventListener("focus", resume);
+    document.addEventListener("visibilitychange", resume);
+  </script>
+</html>

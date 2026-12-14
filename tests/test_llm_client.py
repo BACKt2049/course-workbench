@@ -1,0 +1,396 @@
+"""Unit tests for bridge.llm_client and multi-backend auto_todo_worker integration."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import socket
+import tempfile
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest.mock import patch
+
+from bridge import auto_todo_worker as worker
+from bridge import llm_client
+from bridge.storage import InboxStore
+
+
+class _FakeResponse:
+    def __init__(self, payload: dict, status: int = 200) -> None:
+        self._body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.status = status
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> "_FakeResponse":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        return False
+
+
+def _http_error(url: str, code: int, body: str = "") -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(
+        url=url,
+        code=code,
+        msg=f"HTTP {code}",
+        hdrs=None,
+        fp=io.BytesIO(body.encode("utf-8")),
+    )
+
+
+class LlmClientTests(unittest.TestCase):
+    def test_presets_contract_and_masking(self) -> None:
+        self.assertEqual(
+            set(llm_client.LLM_PROVIDER_PRESETS.keys()),
+            {"ollama", "deepseek", "local_openai", "openai_compatible"},
+        )
+        for key, preset in llm_client.LLM_PROVIDER_PRESETS.items():
+            self.assertTrue(preset["label"])
+            self.assertTrue(preset["default_url"])
+            self.assertTrue(preset["default_model"])
+            self.assertIsInstance(preset["suggested_models"], list)
+            self.assertTrue(preset["suggested_models"])
+            self.assertTrue(preset["privacy_hint"])
+            self.assertIs(preset["requires_api_key"], key in ("deepseek", "openai_compatible"))
+
+        self.assertEqual(llm_client.mask_api_key(""), "")
+        self.assertEqual(llm_client.mask_api_key("1234"), "***")
+        self.assertEqual(llm_client.mask_api_key("key-abcdef1234569f"), "key-a***9f")
+
+    def test_openai_url_normalization(self) -> None:
+        cases = [
+            ("https://api.deepseek.com", "https://api.deepseek.com/v1/chat/completions", "https://api.deepseek.com/v1/models"),
+            ("https://api.deepseek.com/v1", "https://api.deepseek.com/v1/chat/completions", "https://api.deepseek.com/v1/models"),
+            ("https://api.deepseek.com/v1/", "https://api.deepseek.com/v1/chat/completions", "https://api.deepseek.com/v1/models"),
+            (
+                "https://api.deepseek.com/v1/chat/completions",
+                "https://api.deepseek.com/v1/chat/completions",
+                "https://api.deepseek.com/v1/models",
+            ),
+            (
+                "https://open.bigmodel.cn/api/paas/v4",
+                "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+                "https://open.bigmodel.cn/api/paas/v4/models",
+            ),
+            ("http://127.0.0.1:1234", "http://127.0.0.1:1234/v1/chat/completions", "http://127.0.0.1:1234/v1/models"),
+            ("http://127.0.0.1:1234/v1/models", "http://127.0.0.1:1234/v1/chat/completions", "http://127.0.0.1:1234/v1/models"),
+        ]
+        for raw, expected_chat, expected_models in cases:
+            self.assertEqual(llm_client.normalize_openai_chat_url(raw), expected_chat)
+            self.assertEqual(llm_client.normalize_openai_models_url(raw), expected_models)
+        self.assertEqual(llm_client.normalize_openai_chat_url(""), "")
+        self.assertEqual(llm_client.normalize_openai_models_url(""), "")
+
+    def test_resolve_llm_settings_config_vs_env(self) -> None:
+        with patch.object(os, "environ",
+            {**os.environ,"DEEPSEEK_API_KEY": "key-env-deepseek-12345", "OPENAI_API_KEY": "key-env-openai-67890"},
+        ):
+            ds_cfg = llm_client.resolve_llm_settings(
+                {
+                    "backend": "deepseek",
+                    "deepseek_api_key": "key-cfg-deepseek-99999",
+                    "deepseek_model": "deepseek-reasoner",
+                    "deepseek_url": "https://api.deepseek.com/v1",
+                }
+            )
+            self.assertEqual(ds_cfg["api_key"], "key-cfg-deepseek-99999")
+            self.assertEqual(ds_cfg["model"], "deepseek-reasoner")
+            self.assertTrue(ds_cfg["requires_api_key"])
+
+            ds_env = llm_client.resolve_llm_settings({"backend": "deepseek", "deepseek_api_key": ""})
+            self.assertEqual(ds_env["api_key"], "key-env-deepseek-12345")
+
+            custom_cfg = llm_client.resolve_llm_settings(
+                {
+                    "backend": "openai_compatible",
+                    "api_base_url": "https://api.siliconflow.cn/v1",
+                    "api_model": "Qwen/Qwen2.5-7B-Instruct",
+                    "api_key": "",
+                }
+            )
+            self.assertEqual(custom_cfg["api_key"], "")  # Never forward OpenAI credentials to other domains.
+            self.assertEqual(llm_client.resolve_llm_settings({"backend":"openai_compatible"})["api_key"],"key-env-openai-67890")
+            self.assertEqual(custom_cfg["base_url"], "https://api.siliconflow.cn/v1")
+
+            local_cfg = llm_client.resolve_llm_settings(
+                {
+                    "backend": "local_openai",
+                    "api_base_url": "http://127.0.0.1:1234/v1",
+                    "api_model": "qwen3-8b",
+                    "api_key": "",
+                }
+            )
+            self.assertEqual(local_cfg["api_key"], "")
+            self.assertFalse(local_cfg["requires_api_key"])
+
+    def test_opener_bypasses_proxy_for_localhost(self) -> None:
+        local_opener = llm_client._opener_for_url("http://127.0.0.1:11434/api/tags")
+        self.assertFalse(any(isinstance(h, urllib.request.ProxyHandler) for h in local_opener.handlers))
+
+        local_v6 = llm_client._opener_for_url("http://[::1]:1234/v1/models")
+        self.assertFalse(any(isinstance(h, urllib.request.ProxyHandler) for h in local_v6.handlers))
+
+        cloud_opener = llm_client._opener_for_url("https://api.deepseek.com/v1/chat/completions")
+        self.assertIsInstance(cloud_opener, urllib.request.OpenerDirector)
+        self.assertTrue(any(isinstance(h, urllib.request.ProxyHandler) for h in cloud_opener.handlers))
+
+    def test_strip_thinking_blocks_and_json_extraction(self) -> None:
+        raw = (
+            "<think>\n先分析一下消息：明天交作业。\n</think>\n"
+            "```json\n"
+            '{"tasks": [{"title": "明天提交自动控制作业", "detail": "提交PDF", "deadline": "2026-12-03 18:00", "priority": "high"}]}\n'
+            "```"
+        )
+        parsed = llm_client.extract_json_object(raw)
+        self.assertEqual(len(parsed["tasks"]), 1)
+        self.assertEqual(parsed["tasks"][0]["title"], "明天提交自动控制作业")
+
+        worker_parsed = worker._extract_json_object(raw)
+        self.assertEqual(worker_parsed["tasks"][0]["title"], "明天提交自动控制作业")
+
+    def test_list_available_models_ollama_and_openai(self) -> None:
+        def fake_open_ollama(opener, req, timeout=None):
+            self.assertEqual(req.full_url, "http://127.0.0.1:11434/api/tags")
+            return _FakeResponse({"models": [{"name": "qwen2.5:7b"}, {"name": "deepseek-r1:8b"}]})
+
+        with patch.object(urllib.request.OpenerDirector, "open", fake_open_ollama):
+            res_ollama = llm_client.list_available_models(
+                {"backend": "ollama", "ollama_url": "http://127.0.0.1:11434"}
+            )
+        self.assertEqual(res_ollama, {"ok": True, "models": ["qwen2.5:7b", "deepseek-r1:8b"], "error": ""})
+
+        def fake_open_openai(opener, req, timeout=None):
+            self.assertEqual(req.full_url, "https://api.deepseek.com/v1/models")
+            self.assertEqual(req.get_header("Authorization"), "Bearer key-test-secret-8899")
+            return _FakeResponse({"data": [{"id": "deepseek-chat"}, {"id": "deepseek-reasoner"}]})
+
+        with patch.object(urllib.request.OpenerDirector, "open", fake_open_openai):
+            res_ds = llm_client.list_available_models(
+                {
+                    "backend": "deepseek",
+                    "deepseek_url": "https://api.deepseek.com",
+                    "deepseek_api_key": "key-test-secret-8899",
+                }
+            )
+        self.assertEqual(res_ds, {"ok": True, "models": ["deepseek-chat", "deepseek-reasoner"], "error": ""})
+
+    def test_connection_ollama_and_cloud_diagnostics(self) -> None:
+        with patch.object(
+            urllib.request.OpenerDirector,
+            "open",
+            lambda opener, req, timeout=None: _FakeResponse({"models": [{"name": "qwen2.5:7b"}]}),
+        ):
+            ok_res = llm_client.test_llm_connection({"backend": "ollama", "model": "qwen2.5:7b"})
+            self.assertTrue(ok_res["ok"])
+            self.assertIn("qwen2.5:7b", ok_res["models"])
+
+            missing_res = llm_client.test_llm_connection({"backend": "ollama", "model": "qwen3:8b"})
+            self.assertFalse(missing_res["ok"])
+            self.assertIn("ollama pull qwen3:8b", missing_res["message"])
+            self.assertIn("qwen2.5:7b", missing_res["models"])
+
+        def fake_ds_ok(opener, req, timeout=None):
+            if req.full_url.endswith("/chat/completions"):
+                return _FakeResponse({"id": "cmpl-1", "choices": [{"message": {"content": "OK"}}]})
+            return _FakeResponse({"data": [{"id": "deepseek-chat"}, {"id": "deepseek-reasoner"}]})
+
+        with patch.object(urllib.request.OpenerDirector, "open", fake_ds_ok):
+            ds_ok = llm_client.test_llm_connection(
+                {"backend": "deepseek", "deepseek_api_key": "key-super-secret-xyz99", "deepseek_model": "deepseek-chat"}
+            )
+        self.assertTrue(ds_ok["ok"])
+        self.assertGreaterEqual(ds_ok["latency_ms"], 0)
+        self.assertIn("deepseek-chat", ds_ok["models"])
+
+        secret = "key-super-secret-leakcheck99"
+        for code, expected_kw in [(401, "API Key 无效"), (402, "余额不足"), (404, "接口地址或模型名称错误")]:
+            with patch.object(
+                urllib.request.OpenerDirector,
+                "open",
+                lambda opener, req, timeout=None, c=code: (_ for _ in ()).throw(
+                    _http_error(req.full_url, c, f"error with {secret}")
+                ),
+            ):
+                res = llm_client.test_llm_connection({"backend": "deepseek", "deepseek_api_key": secret})
+            self.assertFalse(res["ok"])
+            self.assertIn(expected_kw, res["message"])
+            self.assertNotIn(secret, res["message"])
+
+        with patch.object(
+            urllib.request.OpenerDirector,
+            "open",
+            lambda opener, req, timeout=None: (_ for _ in ()).throw(
+                urllib.error.URLError(ConnectionRefusedError("[WinError 10061] connection refused"))
+            ),
+        ):
+            refused = llm_client.test_llm_connection(
+                {"backend": "local_openai", "api_base_url": "http://127.0.0.1:1234/v1"}
+            )
+        self.assertFalse(refused["ok"])
+        self.assertIn("未启动", refused["message"])
+
+        with patch.object(
+            urllib.request.OpenerDirector,
+            "open",
+            lambda opener, req, timeout=None: (_ for _ in ()).throw(socket.timeout("timed out")),
+        ):
+            timed_out = llm_client.test_llm_connection({"backend": "deepseek", "deepseek_api_key": secret})
+        self.assertFalse(timed_out["ok"])
+        self.assertIn("超时", timed_out["message"])
+
+    def test_chat_json_completion_retries_without_response_format_and_strips_think(self) -> None:
+        seen_payloads: list[dict] = []
+
+        def fake_open(opener, req, timeout=None):
+            body = json.loads(req.data.decode("utf-8"))
+            seen_payloads.append(body)
+            if "response_format" in body:
+                raise _http_error(req.full_url, 400, '{"error": "response_format json_object is not supported"}')
+            return _FakeResponse(
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": '<think>分析中...</think>{"tasks": [{"title": "周五提交实验报告", "priority": "high"}]}'
+                            }
+                        }
+                    ]
+                }
+            )
+
+        with patch.object(urllib.request.OpenerDirector, "open", fake_open):
+            result = llm_client.chat_json_completion(
+                {
+                    "backend": "local_openai",
+                    "api_base_url": "http://127.0.0.1:1234/v1",
+                    "api_model": "deepseek-r1-distill-qwen-7b",
+                },
+                "sys",
+                "usr",
+            )
+        self.assertEqual(len(seen_payloads), 2)
+        self.assertIn("response_format", seen_payloads[0])
+        self.assertNotIn("response_format", seen_payloads[1])
+        self.assertEqual(result["tasks"][0]["title"], "周五提交实验报告")
+
+    def test_worker_run_single_cycle_multi_backends(self) -> None:
+        cases = [
+            (
+                "deepseek",
+                {
+                    "deepseek_api_key": "key-cfg-only-key-1234",
+                    "deepseek_url": "https://api.deepseek.com/v1",
+                    "deepseek_model": "deepseek-chat",
+                },
+                "DeepSeek (deepseek-chat)",
+            ),
+            (
+                "local_openai",
+                {
+                    "api_base_url": "http://127.0.0.1:1234/v1",
+                    "api_model": "qwen2.5-7b-instruct",
+                    "api_key": "",
+                },
+                "本地 OpenAI 兼容 (qwen2.5-7b-instruct)",
+            ),
+            (
+                "openai_compatible",
+                {
+                    "api_base_url": "https://api.siliconflow.cn/v1",
+                    "api_model": "Qwen/Qwen2.5-7B-Instruct",
+                    "api_key": "key-sf-key-5678",
+                },
+                "自定义 API (Qwen/Qwen2.5-7B-Instruct)",
+            ),
+        ]
+        llm_reply = {
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "tasks": [
+                                    {
+                                        "title": "明天下午五点前提交奖学金申请表",
+                                        "detail": "班主任通知提交奖学金申请表",
+                                        "deadline": "2026-12-03 17:00",
+                                        "priority": "high",
+                                    }
+                                ]
+                            },
+                            ensure_ascii=False,
+                        )
+                    }
+                }
+            ]
+        }
+        fake_pulled = {
+            "ok": True,
+            "sessions_checked": 1,
+            "sessions_with_new": 1,
+            "total_new_messages": 1,
+            "new_conversations": [
+                {
+                    "talker": "teacher_01",
+                    "name": "班主任",
+                    "messages": [
+                        {
+                            "sender": "班主任",
+                            "isSelf": False,
+                            "text": "请明天下午五点前提交奖学金申请表",
+                            "time": "2026-12-02 10:00",
+                        }
+                    ],
+                }
+            ],
+            "existing_tasks": [],
+        }
+
+        for backend, extra_cfg, expected_agent in cases:
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                store = InboxStore(tmp_path / "inbox.db")
+                cfg = worker.load_or_create_worker_config(
+                    tmp_path / "auto_worker.json",
+                    overrides={"backend": backend, **extra_cfg},
+                )
+                self.assertFalse(worker.is_local_patrol_disabled(cfg))
+                clean_env = {k: v for k, v in os.environ.items() if k not in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY")}
+                with (
+                    patch.object(os, "environ", clean_env),
+                    patch.object(worker, "_is_wechat_cli_fresh", return_value=(True, True)),
+                    patch.object(worker, "pull_new_messages_for_review", return_value=fake_pulled),
+                    patch.object(urllib.request, "urlopen", lambda req, timeout=None: _FakeResponse(llm_reply)),
+                    patch.object(
+                        urllib.request.OpenerDirector, "open", lambda opener, req, timeout=None: _FakeResponse(llm_reply)
+                    ),
+                ):
+                    res = worker.run_single_cycle(
+                        cfg,
+                        store=store,
+                        watermarks_path=tmp_path / "wm.json",
+                        pending_path=tmp_path / "pending.json",
+                        ignore_quiet_hours=True,
+                    )
+                self.assertTrue(res["ok"], res)
+                self.assertEqual(res["added_count"], 1)
+                runs = store.list_sync_logs(limit=1)
+                self.assertEqual(len(runs), 1)
+                self.assertEqual(runs[0].agent_name, expected_agent)
+                self.assertIn(expected_agent, runs[0].summary)
+                tasks = store.list_tasks(include_done=False)
+                self.assertEqual(len(tasks), 1)
+                self.assertEqual(tasks[0].title, "明天下午五点前提交奖学金申请表")
+                self.assertIn("deepseek_api_key", cfg)
+                self.assertIn("api_base_url", cfg)
+                self.assertIn("api_key", cfg)
+                self.assertIn("api_model", cfg)
+
+
+if __name__ == "__main__":
+    unittest.main()

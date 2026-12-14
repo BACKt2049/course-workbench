@@ -1,0 +1,492 @@
+"""Versioned application boundary shared by authenticated HTTP, CLI and MCP."""
+
+from dataclasses import asdict
+import json
+from urllib.parse import parse_qs, urlsplit
+
+from . import agent_bridge, ingestion, extraction, providers, personal, handoffs, routines, timer_engine
+from .actions import ActionService
+from .task_service import can_clear, public_task, validate, digest, now, today_group
+from .task_workspace import (
+    TaskContextBuilder,
+    assign_task_space,
+    delete_space,
+    save_space,
+    set_grouping_mode,
+    workspace_overview,
+)
+
+
+class TaskAPI:
+    def __init__(self, store, local=False):
+        self.store = store
+        self.s = store.service
+        self.local = local
+        self.dto = asdict if local else public_task
+        self.actions = ActionService(self.s)
+
+    def request(self, method, url, body=None, key="", wait=False):
+        body = dict(body or {})
+        path = urlsplit(url)
+        parts = path.path.strip("/").split("/")
+        if parts[:2] != ["api", "v1"]:
+            raise KeyError(url)
+        route = parts[2:]
+        if not self.local and (route in (["version"], ["timer", "state"], ["tasks", "quick"])
+                               or len(route) == 3 and route[0] == "tasks" and route[2] == "subtasks"):
+            raise PermissionError()
+        if route[:1] == ["reminders"]:
+            if not self.local:
+                raise PermissionError()
+            engine = self.s.reminders
+            if method == "GET" and len(route) == 1:
+                return engine.center()
+            if method == "POST" and len(route) == 3 and route[2] in ("ack", "snooze"):
+                _, rid, action = route
+
+                def handle(db):
+                    if action == "ack":
+                        return engine.ack(rid, db=db)
+                    return engine.snooze(rid, body.get("minutes", 30), db=db)
+
+                return self.s.command(key, [self.local, method, route, body], handle)
+            raise KeyError(route)
+        if route[:1] == ["campus"]:
+            from .campus import api as campus
+
+            if method == "GET":
+                return campus.read(self.s, self.local, route[1:], parse_qs(path.query))
+            if not self.local or method != "POST":
+                raise PermissionError()
+            if type(body.get("expected_revision")) is not int or not key or len(key) > 200:
+                raise ValueError("缺少版本或操作键")
+            return campus.write(self.s, route[1:], body, body.pop("expected_revision"), key)
+        if method == "GET":
+            return self.read(route, parse_qs(path.query))
+        if type(body.get("expected_revision")) is not int or not key:
+            raise ValueError("需要 expected_revision 和 Idempotency-Key")
+        rev = body.pop("expected_revision")
+        payload = [self.local, method, route, rev, body]
+        if self.local and method == "POST":
+            match route:
+                case ["tasks", ref, "handoffs", rid, op] if op in ("open", "folder", "clipboard"):
+
+                    def launch(db):
+                        task = self.s.get(ref, db, rev)
+                        run = self.actions.get(rid, db)
+                        if task.task_uuid != run["task_id"]:
+                            raise PermissionError()
+                        if op == "open":
+                            if (
+                                run["stale"]
+                                or run["status"] != "waiting"
+                                or task.status in ("cancelled", "done")
+                            ):
+                                raise ValueError("此交接版本已失效，请重新交接")
+                            target = agent_bridge.target(handoffs.run_target(run))
+                            self.actions.builder.policies(task.task_uuid, target.trust)
+                        result = handoffs.launch(self.actions.builder, run, op == "folder", clipboard=op == "clipboard")
+                        if result.get("error"):
+                            db.execute("UPDATE action_runs SET progress=?,updated_at=? WHERE run_id=?",
+                                       (result["error"], now(), rid))
+                        return result
+
+                    return self.s.command(key, payload, launch)
+                case ["tasks", ref, "runs"]:
+                    return self.actions.start(ref, rev, body["action"], key, wait=wait)
+                case ["sources", sid, "preview"]:
+                    return self.preview(sid, body, rev)
+                case ["tasks", ref, "workspace", "organize"]:
+                    def organize(db):
+                        task = self.s.get(ref, db, rev)
+                        if "space_id" in body:
+                            assign_task_space(db, task.task_uuid, body.get("space_id"))
+                        return {"task_uuid": task.task_uuid, "revision": task.revision}
+
+                    res = self.s.command(key, payload, organize)
+                    moved_path = ""
+                    if body.get("move") is True:
+                        moved_path = str(TaskContextBuilder(self.s).rename_workspace(res["task_uuid"], res["revision"]))
+                    return {"task_uuid": res["task_uuid"], "moved_path": moved_path}
+                case ["tasks", ref, "workspace"]:
+
+                    def export(db):
+                        task = self.s.get(ref, db, rev)
+                        if body.get("primary_role"):
+                            handoffs.archive(db, task, body["primary_role"])
+                        opening = body.get("open") is True
+                        folder, checksum = TaskContextBuilder(self.s).export(ref, rev, open_only=opening, db=db)
+                        result = {"path": str(folder), "manifest_hash": checksum, "revision": rev}
+                        if not opening:
+                            manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+                            result["conflicts"] = manifest.get("conflicts", [])
+                        return result
+
+                    result = self.s.command(key, payload, export)
+                    if body.get("open") is True:
+                        folder = TaskContextBuilder(self.s).folder(self.s.get(ref).task_uuid)
+                        agent_bridge.open_path(folder)
+                    return result
+                case ["runs", rid, "cancel"]:
+
+                    def cancel(db):
+                        run = self.actions.get(rid, db)
+                        self.s.get(run["task_id"], db, rev)
+                        db.execute(
+                            """UPDATE action_runs SET status='cancelled',updated_at=?
+                                    WHERE run_id=? AND status IN ('running','queued')""",
+                            (now(), rid),
+                        )
+                        return self.actions.get(rid, db)
+
+                    return self.s.command(key, payload, cancel)
+        return self.s.command(key, payload, lambda db: self.write(db, method, route, rev, body))
+
+    def read(self, route, qs):
+        with self.store._connect() as db:
+            match route:
+                case ["version"] if self.local:
+                    seq = db.execute("SELECT seq FROM local_version WHERE id=1").fetchone()[0]
+                    return dict(ok=True, seq=str(seq), server_time=timer_engine.now_beijing().isoformat())
+                case ["timer", "state"] if self.local:
+                    db.execute("BEGIN")
+                    return timer_engine.timer_state(db, self.s)
+                case ["routines"]:
+                    return routines.list_routines(db)
+                case ["tasks"]:
+                    tasks = self.store.list_tasks(include_archived=self.local)
+                    if self.local:
+                        extras = personal.details_batch(db, (t.task_uuid for t in tasks))
+                        rows = [
+                            dict(asdict(t), today_group=today_group(t), **extras[t.task_uuid])
+                            for t in tasks
+                        ]
+                        role = qs.get("role", [""])[0]
+                        if role:
+                            rows = [
+                                t for t in rows if (not t["roles"] if role == "none" else role in t["roles"])
+                            ]
+                        if qs.get("undated") == ["1"]:
+                            rows = [t for t in rows if not t["deadline"]]
+                        return {"tasks": rows}
+                    return {"tasks": [self.dto(t) for t in tasks]}
+                case ["tasks", ref]:
+                    db.execute("BEGIN")
+                    task = self.s.get(ref, db)
+                    return {
+                        "task": dict(
+                            self.dto(task), **(personal.details(db, task.task_uuid) if self.local else {})
+                        ),
+                        **({"subtasks": timer_engine.list_subtasks(db, task.task_uuid)} if self.local else {}),
+                    }
+                case ["changes"]:
+                    cursor = int(qs.get("cursor", ["0"])[0])
+                    events = [
+                        dict(r)
+                        for r in db.execute(
+                            """SELECT event_id,task_id,revision,operation
+                        FROM task_events WHERE event_id>? ORDER BY event_id LIMIT 500""",
+                            (cursor,),
+                        )
+                    ]
+                    return {"changes": events, "cursor": events[-1]["event_id"] if events else cursor}
+            if not self.local:
+                raise KeyError(route)
+            match route:
+                case ["sync-status"]:
+                    row = db.execute("""SELECT synced_at,status FROM sync_logs
+                        WHERE trigger_type IN ('auto_worker','hybrid_qq','hybrid_wecom')
+                        ORDER BY id DESC LIMIT 1""").fetchone()
+                    return {"sync": dict(row) if row else None}
+                case ["workspaces", "overview"]:
+                    return workspace_overview(db, self.actions.builder)
+                case ["roles"]:
+                    return {"roles": [dict(r) for r in db.execute("SELECT * FROM roles ORDER BY rowid")]}
+                case ["tasks", ref, "roles"]:
+                    return personal.details(db, self.s.get(ref, db).task_uuid)
+                case ["handoff-targets"]:
+                    return {"targets": agent_bridge.targets()}
+                case ["tasks", ref, "handoffs"]:
+                    tid = self.s.get(ref, db).task_uuid
+                    builder = self.actions.builder
+                    try:
+                        _, policies = builder.policies(tid)
+                    except PermissionError:
+                        return {"handoffs": [], "unavailable": True}
+                    return {
+                        "workspace": str(builder.folder(tid, db)),
+                        "local_only": any(p.get("model") == "local" for p in policies),
+                        "allow_files": all(p.get("attachments", True) for p in policies),
+                        "handoffs": [
+                            handoffs.response(builder, r, db)
+                            for r in db.execute(
+                                "SELECT * FROM action_runs WHERE task_id=? AND action='desktop' ORDER BY rowid DESC",
+                                (tid,),
+                            )
+                        ]
+                    }
+                case ["tasks", ref, "context"]:
+                    tid = self.s.get(ref, db).task_uuid
+                    evidence = self.s.related(tid, "evidence")
+                    if any(
+                        not e["enabled"]
+                        or json.loads(e["policy"]).get("model") == "local"
+                        or not json.loads(e["policy"]).get("retain_days", 30)
+                        for e in evidence
+                    ):
+                        return {"context": []}
+                    return {
+                        "context": [
+                            dict(r)
+                            for r in db.execute(
+                                """SELECT event_id,sent_at,sender,body
+                        FROM source_events WHERE body!='' AND state!='held' AND source_id IN
+                        (SELECT m.source_id FROM evidence e JOIN source_events m USING(event_id) WHERE e.task_id=?)
+                        AND event_id NOT IN (SELECT event_id FROM evidence WHERE task_id=?)
+                        ORDER BY sent_at DESC LIMIT 40""",
+                                (tid, tid),
+                            )
+                        ]
+                    }
+                case ["tasks", ref, "attachments"]:
+                    return {"attachments": list(self.actions.builder.attachments(ref))}
+                case ["tasks", ref, section]:
+                    return {section: self.s.related(ref, section)}
+                case ["providers"]:
+                    return providers.status(db)
+                case ["providers", provider, "conversations"]:
+                    return providers.discover(self.store, provider, qs)
+                case ["sources"]:
+                    sources = ingestion.sources(db)
+                    enabled = providers.allowed_sources(db, [s["source_id"] for s in sources])
+                    return {"sources": [dict(s, enabled=s["source_id"] in enabled) for s in sources]}
+                case ["sources", sid]:
+                    return self.source(db, sid)
+                case ["sources", sid, "messages"]:
+                    return {
+                        "messages": [
+                            dict(r)
+                            for r in db.execute(
+                                """SELECT event_id,sent_at,sender,body,is_self,state,error
+                        FROM source_events WHERE source_id=? AND body!='' AND state!='held' ORDER BY rowid DESC LIMIT 100""",
+                                (sid,),
+                            )
+                        ]
+                    }
+                case ["results"]:
+                    rows = db.execute("""SELECT a.*,r.created_at,r.action,r.input_revision FROM artifacts a
+                                      JOIN action_runs r ON a.run_id=r.run_id ORDER BY a.rowid DESC LIMIT 200""")
+                    return {"results": [dict(r) for r in rows]}
+                case ["runs", rid]:
+                    return self.actions.get(rid, db)
+                case ["runs"]:
+                    ids = db.execute("SELECT run_id FROM action_runs ORDER BY rowid DESC LIMIT 200")
+                    return {"runs": [self.actions.get(r[0], db) for r in ids]}
+                case ["patrols"]:
+                    return {
+                        "patrols": [
+                            dict(started_at=r["started_at"], **json.loads(r["report"]))
+                            for r in db.execute("SELECT * FROM patrols ORDER BY rowid DESC LIMIT 50")
+                        ],
+                        "last_task": db.execute("SELECT max(created_at) FROM task_events").fetchone()[0],
+                    }
+        raise KeyError(route)
+
+    @staticmethod
+    def source(db, sid):
+        for item in ingestion.sources(db):
+            if item["source_id"] == sid:
+                return item
+        raise KeyError(sid)
+
+    def write(self, db, method, route, rev, body):
+        actor = "user" if self.local else "mobile"
+        match method, route:
+            case "POST", ["routines"] if rev == 0:
+                return {"routine": routines.create_routine(db, body)}
+            case "PATCH", ["routines", rid]:
+                return {"routine": routines.update_routine(db, rid, rev, body)}
+            case "POST", ["routines", rid, "delete"]:
+                return routines.delete_routine(db, rid, rev)
+            case "POST", ["routines", rid, "checkin"]:
+                return {
+                    "routine": routines.checkin(
+                        db,
+                        rid,
+                        day=body.get("date"),
+                        delta=body.get("delta"),
+                        status=body.get("status"),
+                    )
+                }
+            case "PATCH", ["workspaces", "prefs"] if self.local:
+                return {"grouping_mode": set_grouping_mode(db, body.get("grouping_mode", ""))}
+            case "POST", ["workspaces", "spaces"] if self.local and rev == 0:
+                return {"space": save_space(db, None, body)}
+            case "PATCH", ["workspaces", "spaces", sid] if self.local:
+                return {"space": save_space(db, sid, body)}
+            case "POST", ["workspaces", "spaces", sid, "delete"] if self.local:
+                return delete_space(db, sid)
+            case "POST", ["tasks", "quick"] if self.local:
+                if rev != 0:
+                    raise ValueError("新任务的 expected_revision 必须为 0")
+                return timer_engine.quick_create(self.s, db, body)
+            case "POST", ["tasks", ref, "subtasks"] if self.local:
+                return timer_engine.mutate(self.s, db, self.s.get(ref, db, rev), body)
+            case "POST", ["imports", "wechat"] if self.local:
+                from .wechat_import import import_request
+
+                return import_request(self.store, db, body, rev)
+            case "POST", ["tasks", ref, "evidence"] if self.local:
+                t = personal.link_evidence(self.s, db, self.s.get(ref, db, rev), body)
+            case "POST", ["tasks", ref, "deliveries"] if self.local:
+                from .delivery import decide
+
+                t = decide(self.s, db, self.s.get(ref, db, rev), body)
+            case "POST", ["tasks", ref, "handoffs"] if self.local:
+                return handoffs.prepare(self.s, db, ref, rev, body)
+            case "POST", ["tasks", ref, "attachments"] if self.local:
+                t = handoffs.attach(self.s, db, ref, rev, body)
+            case "POST", ["roles"] if self.local:
+                return {"role": personal.save_role(db, None, rev, body)}
+            case "PATCH", ["roles", rid] if self.local:
+                return {"role": personal.save_role(db, rid, rev, body)}
+            case "POST", ["imports", "zhihu"] if self.local and rev == 0:
+                t = personal.import_zhihu(self.s, db, body)
+            case (("PATCH" | "POST"), ["tasks", ref, ("roles" | "delivery" | "exam-review") as op]) if (
+                self.local
+            ):
+                t = personal.change(self.s, db, self.s.get(ref, db, rev), op, body)
+            case "POST", ["tasks"] if rev == 0:
+                if not self.local and set(body) - {
+                    "title",
+                    "priority",
+                    "deadline",
+                    "detail",
+                    "scheduled_date",
+                    "starts_at",
+                }:
+                    raise PermissionError()
+                roles = body.pop("roles", None) if self.local else None
+                t, _ = self.s.create(
+                    db=db, actor=actor, source_platform="manual", source_title="手动新建", **validate(body)
+                )
+                if roles is not None:
+                    personal.assign(db, "task", t.task_uuid, roles)
+            case "PATCH", ["tasks", ref]:
+                if not self.local and set(body) - {
+                    "title",
+                    "priority",
+                    "deadline",
+                    "detail",
+                    "scheduled_date",
+                    "starts_at",
+                }:
+                    raise PermissionError()
+                if not self.local and "detail" in body:
+                    previous = self.s.get(ref, db, rev)
+                    if previous.source_platform not in ("manual", "course") and previous.detail:
+                        raise PermissionError()
+                # One command/transaction for the drawer. Keep role history and
+                # manual field protection separate, and return the final revision.
+                roles = body.pop("roles", None) if self.local else None
+                t = (self.s.change(ref, "edit", body, expected=rev, db=db, actor=actor)
+                     if body or roles is None else self.s.get(ref, db, rev))
+                if roles is not None:
+                    t = personal.change(self.s, db, t, "roles", {"roles": roles})
+            case "POST", ["tasks", "clear-done"] if rev == 0:
+                for item in body["tasks"]:
+                    task = self.s.get(item["task_uuid"], db, item["revision"])
+                    if not can_clear(task):
+                        raise ValueError("仅清理完成项")
+                    self.s.change(task.id, "ignore", db=db, actor=actor)
+                return {"removed": len(body["tasks"])}
+            case "POST", ["tasks", ref, "actions"]:
+                action = body.pop("action")
+                if not self.local and action not in (
+                    "complete",
+                    "restore",
+                    "ignore",
+                    "accept",
+                    "snooze",
+                    "cancel",
+                ):
+                    raise PermissionError()
+                t = self.s.change(ref, action, body, expected=rev, db=db, actor=actor)
+            case "POST", ["tasks", ref, "review"] if self.local:
+                if type(body["accept"]) is not bool:
+                    raise ValueError("需要验收决定")
+                t = self.actions.review(ref, rev, body["artifact_id"], body["accept"], db=db)
+            case "PATCH", ["providers", provider] | ["providers", provider, "conversations"] if self.local:
+                return providers.configure(db, provider, body, rev)
+            case "PATCH", ["sources", sid] if self.local:
+                return ingestion.configure(db, sid, body, rev)
+            case "POST", ["sources"] if self.local and not rev:
+                account = body.get("account_key")
+                if not account:
+                    raise ValueError("需要选择来源账号")
+                sid = digest(["wechat", account, body["talker"]])
+                if db.execute("SELECT 1 FROM sources WHERE source_id=?", (sid,)).fetchone():
+                    return self.source(db, sid)
+                if body.get("confirm") is not True:
+                    raise ValueError("请使用会话目录确认采集范围")
+                providers.configure(
+                    db,
+                    "wechat",
+                    dict(
+                        account_key=account,
+                        conversations=[
+                            dict(
+                                talker=body["talker"],
+                                name=body.get("name"),
+                                chat_type="group" if body["talker"].endswith("@chatroom") else "private",
+                                policy={"priority": "focus"},
+                            )
+                        ],
+                    ),
+                    providers.rule(db, "wechat", account)["revision"],
+                )
+                return self.source(db, sid)
+            case _:
+                raise KeyError(route)
+        return {"task": dict(self.dto(t), **(personal.details(db, t.task_uuid) if self.local else {}))}
+
+    def preview(self, sid, body, rev):
+        from .patrol import model_calls
+        from .auto_todo_worker import WORKER_CONFIG_PATH
+        from .task_service import Conflict
+
+        with self.store._connect() as db:
+            conv = self.source(db, sid)
+            if rev != conv["revision"]:
+                raise Conflict()
+            policy = conv["policy"]
+            if not providers.source_allowed(db, sid):
+                return {"reasons": ["未选择、暂停或排除采集"], "tasks": []}
+            row = db.execute(
+                "SELECT * FROM source_events WHERE event_id=? AND source_id=? AND body!='' AND state!='held'",
+                (body["event_id"], sid),
+            ).fetchone()
+            if not row:
+                raise KeyError(sid)
+        policy = ingestion.validate_policy({**policy, **body.get("policy", {})})
+        if policy["collection"] != "on":
+            return {"reasons": ["暂停或排除采集"], "tasks": []}
+        if conv["policy"]["model"] == "local":
+            policy["model"] = "local"
+        conv.update(
+            policy=policy,
+            is_group=conv["chat_type"] == "group" or conv["talker"].endswith("@chatroom"),
+            messages=[
+                dict(
+                    event_id=row["event_id"],
+                    sender=row["sender"],
+                    is_self=bool(row["is_self"]),
+                    t=row["sent_at"],
+                    text=row["body"],
+                )
+            ],
+        )
+        settings, call = model_calls(
+            json.loads(WORKER_CONFIG_PATH.read_text(encoding="utf-8")) if WORKER_CONFIG_PATH.exists() else {}
+        )
+        return extraction.extract(conv, settings, call, None, [])

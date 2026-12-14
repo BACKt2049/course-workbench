@@ -1,0 +1,150 @@
+"""WeChat model adapters and queue reporting."""
+
+from dataclasses import asdict
+
+from . import extraction
+from .llm_client import resolve_llm_settings, normalize_openai_chat_url
+from .task_service import encode, now, uid
+
+
+def model_calls(config, extractor=None, checker=None):
+    from . import auto_todo_worker as worker
+
+    settings = resolve_llm_settings(config)
+    backend = settings["backend"]
+    model = settings["model"]
+
+    def call(prompt, related=None):
+        if related is None and extractor:
+            return extractor(prompt, [])
+        if related is not None and checker:
+            return checker(prompt, related)
+        if related is not None and extractor:
+            return []
+        args = (prompt, related or [])
+        if backend == "ollama":
+            url = config.get("ollama_url") or worker.DEFAULT_OLLAMA_URL
+            if not worker.ensure_ollama_running(
+                url,
+                ollama_models_dir=config.get("ollama_models_dir") or worker.DEFAULT_OLLAMA_MODELS_DIR,
+                runtime_dir=config.get("runtime_dir") or worker.DEFAULT_RUNTIME_DIR,
+            ):
+                raise RuntimeError("Ollama 未启动")
+            method = worker.call_ollama_extract if related is None else worker.call_ollama_check_completions
+            return method(*args, model=model, ollama_url=url, keep_alive=config.get("keep_alive") or "30s")
+        if backend == "deepseek":
+            if not settings["api_key"]:
+                raise ValueError("未配置密钥")
+            method = (
+                worker.call_deepseek_extract if related is None else worker.call_deepseek_check_completions
+            )
+            return method(
+                *args,
+                model=model,
+                api_key=settings["api_key"],
+                timeout_sec=settings["timeout_sec"],
+                api_url=normalize_openai_chat_url(settings["base_url"]),
+            )
+        method = (
+            worker.call_openai_compatible_extract
+            if related is None
+            else worker.call_openai_compatible_check_completions
+        )
+        return method(*args, settings=settings)
+
+    return dict(settings, legacy_extractor=bool(extractor)), call
+
+
+def run(
+    config,
+    store,
+    pulled,
+    extractor,
+    checker,
+    watermarks,
+    pending,
+    *,
+    max_seconds=None,
+    max_batches=None,
+    on_progress=None,
+    cancel_check=None,
+):
+    run_id, stamp = uid(), now()
+    settings, call = model_calls(config, extractor, checker)
+    # Only the legacy in-memory adapter supplies raw conversations without an account.
+    settings["direct_import"] = bool(pulled.get("ok") and "account_key" not in pulled and pulled.get("new_conversations"))
+    budget = int(config.get("batch_budget") or 100)
+    if max_batches is not None:
+        budget = min(budget, max(1, int(max_batches)))
+    result = extraction.run_queue(
+        store,
+        pulled,
+        settings,
+        call,
+        call,
+        budget,
+        max_seconds=max_seconds,
+        on_progress=on_progress,
+        cancel_check=cancel_check,
+    )
+    result.update(
+        {
+            key: pulled.get(key, 0)
+            for key in ("sessions_checked", "total_new_messages", "saved", "fetched", "excluded")
+        }
+    )
+    result.update({key: pulled.get(key, []) for key in ("failed_fetch", "uncovered")})
+    result.update(refresh_failed=bool(pulled.get("refresh_failed")), offline=not pulled.get("ok"))
+    errors = (
+        int(result["refresh_failed"])
+        + len(result["failed_fetch"])
+        + len(result["llm_errors"])
+        + int(not pulled.get("ok"))
+    )
+    result.update(
+        run_id=run_id,
+        ok=not errors,
+        partial=bool(errors and result["processed_batches"]),
+        draft_reply_enabled=False,
+        drafts_created=0,
+        truncated=pulled.get("truncated", False),
+    )
+    if pending.exists() and pulled.get("ok"):
+        pending.replace(watermarks)
+    labels = {
+        "ollama": "本地模型",
+        "deepseek": "DeepSeek",
+        "local_openai": "本地 OpenAI 兼容",
+        "openai_compatible": "自定义 API",
+    }
+    label = f"{labels.get(settings['backend'], '模型')} ({settings['model']})"
+    summary = (
+        f"{label} 巡检 {result['sessions_checked']} 个会话，保存 {result['saved']} 条消息，"
+        f"新增 {result['added_count']} 项，完成 {result['completed_count']} 项，"
+        f"待处理 {result['pending']} 条，死信 {result['dead_letter_count']} 批，"
+        f"排除 {result['excluded']} 个，未覆盖 {len(result['uncovered'])} 个，失败 {errors} 个。"
+    )
+    if errors:
+        result["error"] = (
+            "数据源离线。"
+            if not pulled.get("ok")
+            else "刷新失败，使用已有快照。"
+            if result["refresh_failed"]
+            else ""
+        ) + summary
+    with store._connect() as db:
+        report = {
+            k: v for k, v in result.items() if k not in ("added_tasks", "completed_tasks", "status_changes")
+        }
+        db.execute("INSERT INTO patrols VALUES(?,?,?)", (run_id, stamp, encode(report)))
+    result["log"] = asdict(
+        store.record_sync_log(
+            trigger_type="auto_worker",
+            agent_name=label,
+            bundles_scanned=result["sessions_checked"],
+            new_tasks_count=result["added_count"],
+            summary=summary,
+            status="error" if errors else "success" if result["processed_batches"] else "noop",
+        )
+    )
+    return result

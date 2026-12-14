@@ -1,0 +1,119 @@
+
+/* Teaching calendar, shared by the local, embedded and paired clients. */
+@media (min-width:801px){
+ #nav{gap:2px;padding-block:13px;max-height:100dvh;overflow:auto}
+ #nav button{padding-block:7px}
+ #nav .caption{padding-block:6px}
+ #nav .caption:not(:first-child){margin-top:6px;padding-top:11px}
+ #nav footer{padding-top:12px}
+}
+.embedded .campus-head,.embedded #nav{display:none}
+.embedded .layout{display:block;background:none}
+.embedded main{padding:18px 22px}
+.embedded .bar{margin-bottom:14px}
+.embedded h1{font-size:22px}
+.cal-marks{display:flex;position:absolute;gap:2px;bottom:2px;left:50%;transform:translateX(-50%)}
+.cal-marks i{background:var(--azure);border-radius:50%;width:4px;height:4px}
+.cal-marks .due{background:#c75a39}
+.days button[aria-pressed=true] i{background:white}
+.legend{gap:8px;flex-wrap:wrap}
+.legend span::before{margin-right:4px}
+.legend .lesson::before,.cal-marks .lesson{background:#128276}
+.legend .exam::before,.cal-marks .exam{background:#9b5199}
+#campusHome,.cp-platforms{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:20px}
+#campusHome .cp-short,.cp-card{border-radius:9px;border:1px solid var(--line);background:var(--surface,#fff);color:var(--ink);padding:20px;min-width:0;text-align:left;margin:0}
+#campusHome .cp-short{padding:14px 20px;border-left:4px solid var(--azure)}
+#campusHome .cp-exam{border-left-color:var(--gold)}
+.cp-short>*,.cp-course>*,.cp-task button>*{display:block}
+.cp-short>*,.cp-block>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cp-short strong,.cp-course strong,.cp-bar strong,.cp-transfer strong{font-size:17px;color:var(--ink);margin:3px 0}
+.cp-short small,.cp-platform small,.cp-course small{color:var(--blue);font-size:13px}
+.cp-short span,.cp-course span,.cp-bar,.cp-muted,.cp-transfer p,.cp-foot,.cp-task span,.cp-task small{color:var(--muted);font-size:13px}
+#campusHome button:hover,button.cp-card:hover{border-color:#9bbfdd;box-shadow:0 3px 9px #0037660a}
+.cp-bar,.cp-week,.cp-actions,.cp-transfer,.cp-task,.cp-pop header,.cp-prompt{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.cp-bar,.cp-transfer,.cp-pop header,.cp-prompt{justify-content:space-between}
+.cp-bar,.cp-prompt{margin-bottom:14px}
+.cp-week{gap:15px;font-variant-numeric:tabular-nums}
+.cp-week strong{color:var(--blue);font-size:19px}
+.cp-actions button,.cp-actions a,.cp-main{font-size:13px;min-height:34px;padding:6px 12px}
+button.cp-main,.cp-dates button[aria-pressed=true]{background:var(--action,#014c83);color:white;border-color:transparent}
+button.cp-main:hover{background:#013961}
+.cp-foot,.cp-muted{margin-top:14px}
+.cp-empty{padding:50px 18px;text-align:center;color:var(--muted)}
+.cp-empty button{display:block;margin:18px auto 0}
+.cp-grid-scroll{overflow:auto;border-radius:10px;background:var(--surface,#fff);border:1px solid var(--line)}
+.cp-grid{--hour:63px;display:grid;grid-template-columns:56px repeat(7,minmax(0,1fr));grid-template-rows:52px calc(var(--hours)*var(--hour));min-width:800px;font-variant-numeric:tabular-nums}
+.cp-day{border:0;border-bottom:1px solid var(--line);border-radius:0;display:flex;align-items:center;justify-content:center;font-size:13px;line-height:1.3;gap:8px;background:var(--surface,#fff);color:var(--muted)}
+.cp-day b{font-size:14px;color:var(--ink)}
+.cp-day.is-today,.cp-day.is-today b{color:var(--blue);background:var(--soft);font-weight:bold}
+.cp-hours span{display:block;height:var(--hour);padding-top:5px;text-align:center;font-size:12px;color:var(--muted)}
+.cp-col{position:relative;border-left:1px solid var(--line);background:repeating-linear-gradient(transparent 0 calc(var(--hour) - 1px),var(--line) calc(var(--hour) - 1px) var(--hour))}
+.cp-col.is-today{background-color:#398bd409}
+.tone0{--tone:#154f85;--tint:#e5f1fe}
+.tone1{--tone:#116760;--tint:#ddf4ee}
+.tone2{--tone:#5c458a;--tint:#f0ebfb}
+.tone3{--tone:#855218;--tint:#fff1d9}
+.tone4{--tone:#075b78;--tint:#ddf3fa}
+.tone5{--tone:#45559a;--tint:#e9edff}
+.tone6{--tone:#47662d;--tint:#ebf5e2}
+.tone7{--tone:#963828;--tint:#fde5e0}
+.cp-block{border:0;border-left:3px solid var(--tone);border-radius:5px;display:flex;flex-direction:column;justify-content:center;gap:3px;text-align:left;overflow:hidden;min-height:0;padding:4px 8px;background:var(--tint);color:var(--tone);line-height:1.4;position:relative}
+.cp-col .cp-block{position:absolute}
+.cp-block>*{display:block;max-width:100%;color:inherit;flex-shrink:0}
+.cp-block small,.cp-block span{font-size:12px}
+.cp-block b{font-size:14px}
+.cp-block:hover,.cp-block.happening{background:var(--tint);outline:2px solid var(--tone);outline-offset:-2px}
+.cp-block.collision{border-left-color:var(--red)}
+.cp-block em{font-size:11px;color:#fff;background:#a53721;position:absolute;right:0;bottom:0;font-style:normal;padding-inline:3px}
+.cp-dates{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}
+.cp-dates button{padding:6px 0;font-size:13px}
+.cp-dates b{display:block;font-size:16px}
+.cp-daily{min-height:40vh;touch-action:pan-y;padding-top:6px}
+.cp-daily .cp-block{width:100%;margin-top:10px;padding:15px 18px;gap:6px}
+.cp-daily b{font-size:17px;white-space:normal}
+.cp-daily small,.cp-daily span{font-size:14px}
+.cp-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:15px}
+.cp-course{border-top:3px solid var(--tone);display:flex;flex-direction:column;gap:6px;overflow-wrap:anywhere;align-items:stretch}
+.cp-due{margin-top:auto;border-top:1px solid var(--line);padding-top:11px}
+.cp-course progress,.cp-inner progress{accent-color:var(--action,#014c83);height:8px;width:100%;margin:4px 0}
+.cp-task,.cp-pair{padding-block:14px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.cp-task:last-child{border:0}
+.cp-task>button{min-width:min(240px,100%);flex:1;text-align:left;background:none;padding:0;border:0;line-height:1.9}
+.cp-task>small{width:100%}
+.cp-platform h2{margin:6px 0}
+.cp-platform .cp-actions{margin:16px 0}
+.cp-platform img{object-fit:contain;background:white;margin-top:12px;padding:10px}
+.cp-notice{margin:0 8px 14px 0;background:#fff7e7;color:#82541a;border-color:#efdbb7}
+.cp-error{color:var(--red)}
+dialog.cp-pop{position:fixed;inset:0;margin:auto;height:fit-content;width:min(660px,94vw);max-height:90dvh;padding:0;border:0;border-radius:11px;background:var(--surface,#fff);color:var(--ink);overflow:auto;overflow-wrap:anywhere}
+.cp-pop::backdrop{background:#06223b80}
+.cp-pop header{position:sticky;top:0;padding:15px 22px;background:#014c83;color:white;z-index:1;border-bottom:2px solid #ceb17b;flex-wrap:nowrap}
+.cp-pop header button{flex-shrink:0;background:transparent;border:1px solid #ffffff70;color:white;padding:4px 12px}
+.cp-pop h2{margin:0;font-size:18px;color:white}
+.cp-inner{padding:22px;line-height:1.8}
+.cp-inner p:not(:empty){margin:8px 0}
+.cp-inner p:empty{display:none}
+.cp-inner h3{margin:20px 0 0;color:var(--blue)}
+.cp-form{display:grid;grid-template-columns:1fr 1fr;gap:10px 16px;align-items:end}
+.cp-form label{min-width:0;margin:0}
+.cp-form button{min-height:38px}
+.cp-exam-form .cp-wide{grid-column:1/-1}
+.cp-exam-form input,.cp-exam-form textarea{display:block;width:100%;min-width:0;box-sizing:border-box;margin-top:5px}
+.cp-exam-form textarea{resize:vertical}
+#appMain{padding-bottom:64px}
+#appMain #campus,#appMain #campusHome{margin-top:16px}
+#appMain .cp-cards{grid-template-columns:1fr}
+.cp-bottom{display:flex;background:var(--surface);border-top:1px solid var(--line);position:fixed;inset:auto 0 0;z-index:4;justify-content:center;padding-bottom:env(safe-area-inset-bottom)}
+.cp-bottom button{width:min(25%,138px);font-size:15px;min-height:55px;border:0;border-radius:0;color:var(--muted)}
+.cp-bottom [aria-current]{box-shadow:inset 0 3px var(--blue);color:var(--blue);font-weight:700;background:var(--soft)}
+@media(max-width:680px){
+ .cp-platforms,.cp-form{grid-template-columns:1fr}
+ #campusHome{gap:8px;margin-bottom:14px}
+ #campusHome .cp-short{padding:10px;border-left-width:3px}
+ .cp-short strong{font-size:14px}
+ .cp-short span,.cp-short small{font-size:11px}
+ .cp-bar,.cp-actions{gap:6px}
+ .cp-bar .cp-actions button{padding:6px 9px;min-height:39px}
+ .cp-inner,.cp-platform{padding:15px}
+ .cp-foot{font-size:12px}
+}

@@ -1,11 +1,2 @@
-* text=auto
-*.py text eol=lf
-*.js text eol=lf
-*.css text eol=lf
-*.html text eol=lf
-*.md text eol=lf
-*.yml text eol=lf
-*.txt text eol=lf
-*.spec text eol=lf
-*.bat text eol=crlf
-*.ico binary
+# macOS launchers must keep Unix LF endings (checked out as LF on Windows too)
+*.command text eol=lf
