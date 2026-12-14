@@ -1,7 +1,7 @@
 ﻿#define Product "北洋工作台"
 #define Program "BeiyangWorkbench.exe"
 #ifndef Version
-#define Version "4.0.0-dev"
+#define Version "4.0.0"
 #endif
 #ifndef VersionInfoVersion
 #define VersionInfoVersion "4.0.0.0"
