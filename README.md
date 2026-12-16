@@ -305,14 +305,3 @@ python3 run.py --app hybrid --mode both
 
 ---
 
-## 💬 交流与支持
-
-如果这个开源小工具帮你少漏了几件重要事情，欢迎加入上方 **QQ 交流群**，也可以扫码加微信交流 DIY 想法，或者请作者喝杯咖啡支持持续迭代：
-
-<div align="center">
-
-| 微信交流 | 赞赏支持 |
-| :---: | :---: |
-| <img src="docs/assets/wechat_qr.png" alt="微信交流二维码" width="220" /> | <img src="docs/assets/sponsor_qr.jpg" alt="微信赞赏二维码" width="220" /> |
-
-</div>
