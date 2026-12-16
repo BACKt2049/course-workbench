@@ -6,7 +6,7 @@
 100% open-source, local-first Windows **WeChat + QQ + WeCom 3-in-1** to-do desktop studio & AI bridge
 
 <p>
-  <a href="https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v4.0.0"><img src="https://img.shields.io/badge/release-v4.0.0-10b981?style=flat-square" alt="Release v4.0.0" /></a>
+  <a href="https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.1"><img src="https://img.shields.io/badge/release-v4.0.1-10b981?style=flat-square" alt="Release v4.0.1" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-38bdf8?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/OS-Windows%2010%2F11%20%7C%20macOS%20(Apple%20Silicon)-0078d4?style=flat-square" alt="Windows 10/11 & macOS Apple Silicon" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square" alt="Python 3.10+" />
@@ -19,7 +19,7 @@
 
 </div>
 
-> **v4.0.0 is released!** [Download the Windows installer](https://github.com/shisisishi/wechat-agent-bridge/releases/download/v4.0.0/BeiyangWorkbench-4.0.0-win-x64-Setup.exe) · [Release notes](https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v4.0.0) · Upgrades back up the task database automatically; first-time users can choose the WeChat reader and conversation scope in the setup guide. The v3.1 sections below are retained as historical feature notes.
+> **v4.0.1 is released!** [Download the Windows installer](https://github.com/BACKt2049/course-workbench/releases/download/v4.0.1/BeiyangWorkbench-4.0.1-win-x64-Setup.exe) · [Release notes](https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.1) · Upgrades back up the task database automatically; first-time users can choose the WeChat reader and conversation scope in the setup guide. The v3.1 sections below are retained as historical feature notes.
 >
 > Choose conversations per account under **来源与规则**. The initial selection is empty. History requires an explicit date range. [Preview the dashboard](docs/assets/beiyang4_today.png) and [review a handoff](docs/assets/beiyang4_handoff.png). Chat adapters are read-only. Review and send the prefilled Codex prompt yourself. Accepting a file and delivering it are separate steps.
 
@@ -43,7 +43,7 @@ Paste the block below straight into **Claude Code / Cursor / Codex / Antigravity
 
 ```text
 Please automatically deploy and verify `wechat-agent-bridge` (WeChat + QQ + WeCom 3-in-1 local AI To-Do Desktop Studio) on this Windows PC:
-1. Check Windows, Python 3.10+, Git, pip (plus optional Node.js 18+ and Ollama), clone https://github.com/shisisishi/wechat-agent-bridge.git, and read AGENTS.md first.
+1. Check Windows, Python 3.10+, Git, pip (plus optional Node.js 18+ and Ollama), clone https://github.com/BACKt2049/course-workbench.git, and read AGENTS.md first.
 2. Create an isolated `.venv` and install `requirements.txt`; if WeChat 4.x local decoding is needed and Node.js 18+ is installed, build `third_party\wechat-cli`.
 3. Run `.venv\Scripts\python.exe run.py --detect` strictly read-only to inspect local WeChat 4.x, QQNT, WeCom, and Ollama status (never log into accounts, inject into processes, or modify live databases).
 4. Ask me only 2 concise questions: (a) which platforms to enable (WeChat / QQ / WeCom / All 3 Hybrid), and (b) free local Ollama vs. DeepSeek / OpenAI-compatible API.
@@ -69,11 +69,11 @@ https://github.com/user-attachments/assets/7730e0b4-52b3-4a2e-9af7-6ffc2c8d52cc
 ---
 
 <a id="v4-highlights"></a>
-## 🆕 v4.0.0 Release Highlights
+## 🆕 v4.0.1 Release Highlights
 
 **Beiyang Workbench 4.0** turns the three-platform to-do bridge into a local workspace for courses, tasks, evidence, handoffs and review.
 
-| Area | New in v4.0.0 |
+| Area | New in v4.0.1 |
 | :--- | :--- |
 | 🎓 **Campus study workspace** | Today, timetable, exams, results/progress and reminders, with authorized read-only sync from Tianjin University academic sources and Zhidao |
 | 🗂️ **Two-level categories + AI proposals** | AI assigns existing second-level categories when they fit; when the tree is empty or unsuitable it proposes new parent/second-level categories from task content and bounded source-message excerpts. One click adopts and creates the path; human-locked categories are never overwritten |
@@ -178,7 +178,7 @@ flowchart LR
 
 ```powershell
 # 1. Clone and install pure-wheel Python dependencies (zero C compiler required)
-git clone https://github.com/shisisishi/wechat-agent-bridge.git
+git clone https://github.com/BACKt2049/course-workbench.git
 cd wechat-agent-bridge
 pip install -r requirements.txt
 
@@ -202,10 +202,10 @@ python -m unittest discover -s tests -p "test_*.py" -v
 
 ### 🍎 macOS (Apple Silicon M1–M4 & Intel) Quick Start
 
-Addressing [Issue #2](https://github.com/shisisishi/wechat-agent-bridge/issues/2), **v3.1.1 brings native macOS support** (`pywin32` is platform-gated in `requirements.txt` via PEP 508 markers):
+Addressing [Issue #2](https://github.com/BACKt2049/course-workbench/issues/2), **v3.1.1 brings native macOS support** (`pywin32` is platform-gated in `requirements.txt` via PEP 508 markers):
 
 ```bash
-git clone https://github.com/shisisishi/wechat-agent-bridge.git
+git clone https://github.com/BACKt2049/course-workbench.git
 cd wechat-agent-bridge
 python3 -m venv .venv
 source .venv/bin/activate

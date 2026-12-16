@@ -1236,7 +1236,7 @@ class DesktopTodoAppTests(unittest.TestCase):
                     "latest_version": "3.1.0",
                     "release_title": "v3.1.0 双源优化版",
                     "release_notes": "- 提升 QQ 群同步速度\n- 优化皮肤对比度",
-                    "release_url": "https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.1.0",
+                    "release_url": "https://github.com/BACKt2049/course-workbench/releases/tag/v3.1.0",
                     "zip_url": "http://127.0.0.1/fake.zip",
                     "install_mode": "zip",
                 }
@@ -1343,7 +1343,7 @@ class DesktopTodoAppTests(unittest.TestCase):
                         "latest_version": "3.1.0",
                         "release_title": "v3.1.0 双源同步增强版",
                         "release_notes": "- 提升双源同步速度\n- 强化布局稳定性",
-                        "release_url": "https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.1.0",
+                        "release_url": "https://github.com/BACKt2049/course-workbench/releases/tag/v3.1.0",
                     },
                     silent=False,
                 )

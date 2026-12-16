@@ -79,7 +79,7 @@ try {
     if ($LASTEXITCODE) { throw "Payload privacy, license or native module check failed" }
     & $Compiler /Qp packaging/windows/installer.iss
     if ($LASTEXITCODE) { throw "Setup compilation failed" }
-    Get-FileHash -LiteralPath "dist\BeiyangWorkbench-4.0.0-win-x64-Setup.exe" -Algorithm SHA256
+    Get-FileHash -LiteralPath "dist\BeiyangWorkbench-4.0.1-win-x64-Setup.exe" -Algorithm SHA256
 
 } finally {
     # Remove only the unique profile created above, even if freezing or compilation failed.

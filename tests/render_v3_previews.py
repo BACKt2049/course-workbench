@@ -190,7 +190,7 @@ def render_all(out_dir: Path | None = None) -> list[Path]:
                     "latest_version": "3.1.0",
                     "release_title": "v3.1.0 双源同步增强版",
                     "release_notes": "- 微信 + QQ 混合引擎提速 35%\n- 新增 5 套同步皮肤与安全一键更新",
-                    "release_url": "https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.1.0",
+                    "release_url": "https://github.com/BACKt2049/course-workbench/releases/tag/v3.1.0",
                 },
                 silent=False,
             )

@@ -28,7 +28,7 @@
 Please automatically deploy and verify the open-source project `wechat-agent-bridge` (WeChat + QQ + WeCom 3-in-1 local AI To-Do Desktop Studio) on this Windows PC. Follow these 8 steps cleanly and report concise results at each step:
 
 1. [Environment Check] Check Windows version, Python (3.10+ required), Git, pip, plus optional Node.js 18+ (only needed for WeChat 4.x local decoding) and local Ollama.
-2. [Clone Repo] Clone `https://github.com/shisisishi/wechat-agent-bridge.git` into the current workspace or `%USERPROFILE%\Apps\wechat-agent-bridge`. Read `AGENTS.md` and `README.en.md` first and follow all read-only safety rules.
+2. [Clone Repo] Clone `https://github.com/BACKt2049/course-workbench.git` into the current workspace or `%USERPROFILE%\Apps\wechat-agent-bridge`. Read `AGENTS.md` and `README.en.md` first and follow all read-only safety rules.
 3. [Isolated Dependencies] Create a `.venv` virtual environment and install `requirements.txt` (`PySide6`, `Pillow`, `pywin32`, `cryptography`). If WeChat mode will be enabled and Node.js 18+ is available, build `third_party\wechat-cli` (`npm install && npm run build`).
 4. [Read-Only Discovery] Run `.venv\Scripts\python.exe run.py --detect` to inspect installed PC WeChat 4.x, PC QQNT, WeCom (WXWork), and Ollama models strictly read-only. Never log into chat accounts, inject into processes, or modify live client databases.
 5. [Ask 2 Short Questions] Based on what you detected, ask me only 2 concise questions and wait for my reply:
@@ -51,7 +51,7 @@ Please set up `wechat-agent-bridge` on this work Windows PC in **WeCom-only zero
    - Never modify or lock any live corporate WeCom database files.
    - Use strictly compliant read-only pathways: clipboard paste extraction, the `wecom_drop` export folder, or opt-in read-only UIA snapshot (`uia_enabled` stays `false` by default).
 2. [Install]
-   - Clone `https://github.com/shisisishi/wechat-agent-bridge.git` (or `git pull`), read `AGENTS.md`, create `.venv`, and install `requirements.txt` (no Node.js required for WeCom-only mode).
+   - Clone `https://github.com/BACKt2049/course-workbench.git` (or `git pull`), read `AGENTS.md`, create `.venv`, and install `requirements.txt` (no Node.js required for WeCom-only mode).
 3. [Configure AI & WeCom]
    - Ask whether I want local Ollama or a cloud OpenAI-compatible API, then configure `~/.wechat-agent-bridge/auto_worker.json`.
    - Configure `~/.wechat_agent_bridge/wecom_config.json` with `source_mode` set to `"drop"` or `"auto"` and `uia_enabled: false`, ensuring `~/.wechat_agent_bridge/wecom_drop` exists.
@@ -69,7 +69,7 @@ Please set up `wechat-agent-bridge` on this work Windows PC in **WeCom-only zero
 ```text
 Please configure the **WeCom Official Read-Only Callback Gateway + HTTPS Tunnel** for `wechat-agent-bridge` on this Windows PC:
 
-1. Clone or update `https://github.com/shisisishi/wechat-agent-bridge.git`, read `AGENTS.md`, `wecom_todo/config.py`, and `wecom_todo/wecom_callback.py`, and install `requirements.txt` in `.venv`.
+1. Clone or update `https://github.com/BACKt2049/course-workbench.git`, read `AGENTS.md`, `wecom_todo/config.py`, and `wecom_todo/wecom_callback.py`, and install `requirements.txt` in `.venv`.
 2. Ask me for my WeCom Admin Console `CorpID`, `Token`, and 43-char `EncodingAESKey`, generate a strong random `webhook_secret`, and save them into `~/.wechat_agent_bridge/wecom_config.json` (never commit secrets and mask them in output).
 3. Start the local callback gateway (`.venv\Scripts\python.exe run.py --wecom-callback --wecom-port 18796`) and verify `GET http://127.0.0.1:18796/health`.
 4. Set up a public HTTPS tunnel via `cloudflared tunnel --url http://127.0.0.1:18796` (install via `winget install Cloudflare.cloudflared` if missing, or use Tailscale Funnel / frp if I prefer) and verify `https://<public-domain>/health`.
@@ -84,7 +84,7 @@ Please configure the **WeCom Official Read-Only Callback Gateway + HTTPS Tunnel*
 ```text
 Please deploy the full **WeChat + QQ + WeCom 3-in-1 Hybrid Workbench** (`wechat-agent-bridge` v3.1) on this Windows PC:
 
-1. Clone or update `https://github.com/shisisishi/wechat-agent-bridge.git`, read `AGENTS.md`, and install `requirements.txt` into `.venv`.
+1. Clone or update `https://github.com/BACKt2049/course-workbench.git`, read `AGENTS.md`, and install `requirements.txt` into `.venv`.
 2. Run `.venv\Scripts\python.exe run.py --detect` to discover local PC WeChat 4.x (build `third_party\wechat-cli` if Node.js 18+ is present), PC QQNT `nt_msg.db` / local OneBot 11, WeCom paths, and Ollama.
 3. Summarize what is available and ask me in one concise message:
    - Preferred AI backend (Ollama vs DeepSeek / OpenAI-compatible API)
@@ -102,7 +102,7 @@ Please deploy the full **WeChat + QQ + WeCom 3-in-1 Hybrid Workbench** (`wechat-
 ```text
 Please register the bundled read-only WeChat MCP Server from `wechat-agent-bridge` into my local AI coding clients on this Windows PC:
 
-1. Locate or clone `https://github.com/shisisishi/wechat-agent-bridge.git`, read `AGENTS.md` and `run.py`.
+1. Locate or clone `https://github.com/BACKt2049/course-workbench.git`, read `AGENTS.md` and `run.py`.
 2. Ensure Node.js 18+ is available and build `third_party\wechat-cli` (`npm install && npm run build`) if not yet built.
 3. Run `python run.py --detect` to check installed MCP clients (`claude`, `codex`, `antigravity`).
 4. Ask which target(s) I want registered (`claude` / `codex` / `antigravity` / `all`) and run `python run.py --setup-mcp <target>`.
@@ -150,7 +150,7 @@ Requirements:
 Please automatically deploy `wechat-agent-bridge` (v3.1.1+ cross-platform local AI To-Do Desktop Studio) on this macOS (Apple Silicon / Intel) computer:
 
 1. Check macOS architecture (`uname -m`), `python3` (3.10+ required), `git`, and optional local Ollama (`/opt/homebrew/bin/ollama` or `/Applications/Ollama.app`).
-2. Clone `https://github.com/shisisishi/wechat-agent-bridge.git` into the current folder or `~/Apps/wechat-agent-bridge` and read `AGENTS.md`.
+2. Clone `https://github.com/BACKt2049/course-workbench.git` into the current folder or `~/Apps/wechat-agent-bridge` and read `AGENTS.md`.
 3. Create `.venv` (`python3 -m venv .venv`) and run `.venv/bin/python3 -m pip install -r requirements.txt` (`pywin32` is automatically skipped on macOS via PEP 508 markers).
 4. Run `.venv/bin/python3 run.py --detect`, then ask whether I prefer free local Ollama (`qwen2.5:7b`) or a DeepSeek / OpenAI-compatible API, and configure `~/.wechat-agent-bridge/auto_worker.json` (never commit or echo raw API keys).
 5. Run `chmod +x 启动_macOS*.command` and verify `QT_QPA_PLATFORM=offscreen .venv/bin/python3 -m unittest -v tests/test_macos_compat.py` passes.

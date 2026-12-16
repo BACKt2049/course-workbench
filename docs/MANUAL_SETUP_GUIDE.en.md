@@ -50,11 +50,11 @@ pip 24.x from ...
 
 - **Option A: Git Clone (recommended)**
   ```powershell
-  git clone https://github.com/shisisishi/wechat-agent-bridge.git
+  git clone https://github.com/BACKt2049/course-workbench.git
   cd wechat-agent-bridge
   ```
 - **Option B: GitHub Release ZIP (no Git needed)**
-  1. Download the latest archive from [GitHub Releases](https://github.com/shisisishi/wechat-agent-bridge/releases).
+  1. Download the latest archive from [GitHub Releases](https://github.com/BACKt2049/course-workbench/releases).
   2. Extract it to a clean folder such as `C:\Users\<YourUsername>\Apps\wechat-agent-bridge`.
   3. Right-click inside the folder → **Open in Terminal**.
 
@@ -276,4 +276,4 @@ Run all three platforms in one unified inbox with graceful partial-failure isola
 
 ---
 
-> Still stuck? Join our [QQ Community Group](../README.en.md#-qq-community-group), open a [GitHub Issue](https://github.com/shisisishi/wechat-agent-bridge/issues), or hand the error to [Prompt 6 (Auto-Troubleshoot & Custom Skin DIY)](AGENT_DEPLOY_PROMPTS.en.md#prompt-6-self-healing-troubleshooting--custom-skin-diy).
+> Still stuck? Join our [QQ Community Group](../README.en.md#-qq-community-group), open a [GitHub Issue](https://github.com/BACKt2049/course-workbench/issues), or hand the error to [Prompt 6 (Auto-Troubleshoot & Custom Skin DIY)](AGENT_DEPLOY_PROMPTS.en.md#prompt-6-self-healing-troubleshooting--custom-skin-diy).

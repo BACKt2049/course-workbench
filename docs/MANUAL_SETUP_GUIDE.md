@@ -50,11 +50,11 @@ pip 24.x from ...
 
 - **方式 A：Git 克隆（推荐，后续一键更新最丝滑）**
   ```powershell
-  git clone https://github.com/shisisishi/wechat-agent-bridge.git
+  git clone https://github.com/BACKt2049/course-workbench.git
   cd wechat-agent-bridge
   ```
 - **方式 B：直接下载 Release ZIP（无需安装 Git）**
-  1. 打开 [GitHub Releases](https://github.com/shisisishi/wechat-agent-bridge/releases)，下载最新版压缩包（如 `wechat-agent-bridge-v3.1.0.zip`）。
+  1. 打开 [GitHub Releases](https://github.com/BACKt2049/course-workbench/releases)，下载最新版压缩包（如 `wechat-agent-bridge-v4.0.1.zip`）。
   2. 解压到一个不含中文空格干扰的固定目录，例如 `C:\Users\<你的用户名>\Apps\wechat-agent-bridge`。
   3. 在解压后的文件夹空白处右键 → **在终端中打开**。
 
@@ -368,4 +368,4 @@ curl.exe -X POST "http://127.0.0.1:18796/wecom/webhook" `
 
 ---
 
-> 遇到文档未覆盖的问题？欢迎加入 [QQ 交流群](../README.md#-qq-交流群) 或在 [GitHub Issues](https://github.com/shisisishi/wechat-agent-bridge/issues) 反馈，或者直接把报错贴给 [排障自愈 AI 提示词](AGENT_DEPLOY_PROMPTS.md#prompt-6排障自愈--换肤-diy-二次开发提示词) 让 Agent 帮你一键排查！
+> 遇到文档未覆盖的问题？欢迎加入 [QQ 交流群](../README.md#-qq-交流群) 或在 [GitHub Issues](https://github.com/BACKt2049/course-workbench/issues) 反馈，或者直接把报错贴给 [排障自愈 AI 提示词](AGENT_DEPLOY_PROMPTS.md#prompt-6排障自愈--换肤-diy-二次开发提示词) 让 Agent 帮你一键排查！

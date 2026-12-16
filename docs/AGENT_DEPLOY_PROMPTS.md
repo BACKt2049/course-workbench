@@ -29,7 +29,7 @@
 
 1. 【环境检查】检查当前系统版本、Python（需 3.10+）、Git、pip，以及是否安装了 Node.js（仅微信本地解码需要）和 Ollama。
 2. 【拉取代码】在合适的目录（默认当前工作区或 %USERPROFILE%\Apps\wechat-agent-bridge）执行：
-   git clone https://github.com/shisisishi/wechat-agent-bridge.git
+   git clone https://github.com/BACKt2049/course-workbench.git
    进入仓库目录后先阅读根目录的 AGENTS.md 与 README.md，严格遵守项目的只读安全规范。
 3. 【隔离安装依赖】创建独立虚拟环境 `.venv` 并安装 `requirements.txt`（PySide6、Pillow、pywin32、cryptography 等）；如果后面需要启用微信 4.x 本地解码且已装 Node.js，再编译 `third_party\wechat-cli`（`npm install && npm run build`）。
 4. 【只读环境探测】运行 `.venv\Scripts\python.exe run.py --detect`，仅以只读方式检测本机是否安装了 PC 微信 4.x、PC QQNT、企业微信（WXWork）以及本地 Ollama 模型列表。严禁尝试登录任何账号、严禁注入进程或修改聊天客户端原文件。
@@ -55,7 +55,7 @@
    - 严禁修改、锁定或覆盖公司企业微信目录下的任何原始数据库文件。
    - 优先使用以下合规只读通道：剪贴板粘贴提纯（一键粘贴企微群通知）、导出文件拖拽目录（wecom_drop），或在征得我同意后再按需开启只读 UIA 桌面文本快照（uia_enabled 默认保持 false）。
 2. 【部署与安装】
-   - 克隆 `https://github.com/shisisishi/wechat-agent-bridge.git`（若已存在则先 `git pull`），阅读 `AGENTS.md`。
+   - 克隆 `https://github.com/BACKt2049/course-workbench.git`（若已存在则先 `git pull`），阅读 `AGENTS.md`。
    - 创建 `.venv` 并安装 `requirements.txt`（纯企微模式无需安装 Node.js 或编译 wechat-cli）。
 3. 【配置 AI 与企微只读来源】
    - 询问我使用本地 Ollama 还是 DeepSeek / 公司允许的 OpenAI 兼容 API，并配置到 `~/.wechat-agent-bridge/auto_worker.json`。
@@ -77,7 +77,7 @@
 请帮我在这台 Windows 电脑上配置 wechat-agent-bridge 的「企业微信官方只读回调网关 + 公网 HTTPS 内网穿透」，打通企微群/应用通知自动实时入库：
 
 1. 【准备仓库与环境】
-   - 如尚未安装，克隆 `https://github.com/shisisishi/wechat-agent-bridge.git`，创建 `.venv` 并安装 `requirements.txt`。
+   - 如尚未安装，克隆 `https://github.com/BACKt2049/course-workbench.git`，创建 `.venv` 并安装 `requirements.txt`。
    - 阅读 `AGENTS.md` 与 `wecom_todo/config.py`、`wecom_todo/wecom_callback.py`，确认最新的配置字段与端口参数。
 2. 【收集回调凭据（安全不落库）】
    - 引导我输入企业微信管理后台中的 `CorpID`、`Token`、`EncodingAESKey`（43位），并自动生成一个强随机 `webhook_secret`。
@@ -104,7 +104,7 @@
 ```text
 请帮我在这台 Windows 电脑上完整部署 wechat-agent-bridge v3.1 的「微信 + QQ + 企业微信三端融合工作台」：
 
-1. 克隆或更新 `https://github.com/shisisishi/wechat-agent-bridge.git`，阅读 `AGENTS.md`，使用 `.venv` 安装 `requirements.txt`。
+1. 克隆或更新 `https://github.com/BACKt2049/course-workbench.git`，阅读 `AGENTS.md`，使用 `.venv` 安装 `requirements.txt`。
 2. 运行 `.venv\Scripts\python.exe run.py --detect` 自动盘点本机已安装的：
    - PC 微信 4.x（如存在且本机有 Node.js 18+，编译 `third_party\wechat-cli`）
    - PC QQNT `nt_msg.db` 或本机只读 OneBot 11（`127.0.0.1:3000`）
@@ -128,7 +128,7 @@
 ```text
 请帮我在这台 Windows 电脑上为本机 AI 客户端配置 wechat-agent-bridge 内置的只读 MCP Server：
 
-1. 定位或克隆 `https://github.com/shisisishi/wechat-agent-bridge.git`，先阅读 `AGENTS.md` 与 `run.py`。
+1. 定位或克隆 `https://github.com/BACKt2049/course-workbench.git`，先阅读 `AGENTS.md` 与 `run.py`。
 2. 检查 Node.js 18+ 是否已安装；如 `third_party\wechat-cli` 尚未构建，执行 `npm install && npm run build`。
 3. 运行 `python run.py --detect` 查看本机已识别的 AI 客户端（Claude / Codex / Antigravity）与 MCP 注册状态。
 4. 询问我要注册到哪几个客户端（`claude` / `codex` / `antigravity` / `all`），然后执行：
@@ -179,7 +179,7 @@
 请在这台 macOS（Apple Silicon / Intel）电脑上帮我自动部署开源项目 `wechat-agent-bridge`（v3.1.1+ 跨平台本地 AI 待办工作台），按以下步骤执行：
 
 1. 检查 macOS 架构（arm64 / x86_64）、`python3`（需 3.10+）、`git` 以及本机是否安装 Ollama（`/opt/homebrew/bin/ollama` 或 `/Applications/Ollama.app`）。
-2. 克隆 `https://github.com/shisisishi/wechat-agent-bridge.git` 到当前目录或 `~/Apps/wechat-agent-bridge`，阅读 `AGENTS.md` 与 `README.md`。
+2. 克隆 `https://github.com/BACKt2049/course-workbench.git` 到当前目录或 `~/Apps/wechat-agent-bridge`，阅读 `AGENTS.md` 与 `README.md`。
 3. 创建虚拟环境 `python3 -m venv .venv` 并安装 `requirements.txt`（`pywin32` 已自动按平台跳过，仅安装跨平台 wheel）。
 4. 运行 `.venv/bin/python3 run.py --detect` 检查环境；再询问我选本地免费 Ollama（如 `qwen2.5:7b`）还是 DeepSeek / OpenAI 兼容 API，并写入 `~/.wechat-agent-bridge/auto_worker.json`（绝不提交或回显密钥）。
 5. 为 `启动_macOS桌面待办工作台.command` 与 `启动_macOS企微回调只读网关.command` 添加可执行权限（`chmod +x *.command`），并运行 `QT_QPA_PLATFORM=offscreen .venv/bin/python3 -m unittest -v tests/test_macos_compat.py` 确认全绿。

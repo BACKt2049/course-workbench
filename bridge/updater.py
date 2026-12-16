@@ -31,12 +31,12 @@ if __package__:
 else:  # Direct invocation of bridge/updater.py.
     from http_client import opener_for_url as _opener_for_url
 
-GITHUB_OWNER = "shisisishi"
-GITHUB_REPO = "wechat-agent-bridge"
+GITHUB_OWNER = "BACKt2049"
+GITHUB_REPO = "course-workbench"
 REPO_WEB_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}"
 DEFAULT_API_BASE_URL = "https://api.github.com"
 
-_USER_AGENT = f"{GITHUB_REPO}-updater/3.1"
+_USER_AGENT = f"{GITHUB_REPO}-updater/4.0"
 
 # Directories / files / globs that MUST NEVER be overwritten or deleted during an update.
 PROTECTED_DIR_NAMES = frozenset(

@@ -74,9 +74,9 @@ class _MockGitHubServer:
                 self.wfile.write(raw)
 
             def do_GET(self) -> None:  # noqa: N802
-                if self.path == "/repos/shisisishi/wechat-agent-bridge/releases/latest":
+                if self.path == "/repos/BACKt2049/course-workbench/releases/latest":
                     self._send_json(owner.release_status, owner.release_payload)
-                elif self.path == "/repos/shisisishi/wechat-agent-bridge/commits/main":
+                elif self.path == "/repos/BACKt2049/course-workbench/commits/main":
                     self._send_json(owner.commit_status, owner.commit_payload)
                 elif self.path in owner.zip_routes:
                     raw = owner.zip_routes[self.path]
@@ -169,7 +169,7 @@ class UpdaterIntegrationTests(unittest.TestCase):
                 "name": "v3.1.0 Hybrid Release",
                 "body": "- Added QQ sync\n- Added updater",
                 "published_at": "2026-12-04T10:00:00Z",
-                "html_url": "https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.1.0",
+                "html_url": "https://github.com/BACKt2049/course-workbench/releases/tag/v3.1.0",
                 "zipball_url": f"{self.mock_gh.base_url}/downloads/zipball.zip",
                 "target_commitish": "abcdef1234567890",
                 "assets": [
@@ -211,7 +211,7 @@ class UpdaterIntegrationTests(unittest.TestCase):
             self.mock_gh.commit_status = 200
             self.mock_gh.commit_payload = {
                 "sha": "1234567890abcdef1234567890abcdef12345678",
-                "html_url": "https://github.com/shisisishi/wechat-agent-bridge/commit/1234567",
+                "html_url": "https://github.com/BACKt2049/course-workbench/commit/1234567",
                 "commit": {
                     "message": "feat: add hybrid sync\n\ndetails",
                     "committer": {"date": "2026-12-04T11:00:00Z"},
@@ -390,7 +390,7 @@ class UpdaterIntegrationTests(unittest.TestCase):
                 "name": "v3.2.0",
                 "body": "CLI test",
                 "published_at": "2026-12-04T12:00:00Z",
-                "html_url": "https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.2.0",
+                "html_url": "https://github.com/BACKt2049/course-workbench/releases/tag/v3.2.0",
                 "assets": [
                     {
                         "name": "bridge-v3.2.0.zip",

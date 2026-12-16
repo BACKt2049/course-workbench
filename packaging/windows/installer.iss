@@ -1,13 +1,13 @@
 #define Product "北洋工作台"
 #define Program "BeiyangWorkbench.exe"
-#define Version "4.0.0"
+#define Version "4.0.1"
 
 [Setup]
 AppId={{3B5A2E84-D41C-4215-94D9-22F0933631B2}
 AppName={#Product}
 AppVersion={#Version}
 AppVerName={#Product} {#Version}
-VersionInfoVersion=4.0.0.0
+VersionInfoVersion=4.0.1.0
 DefaultDirName={localappdata}\Programs\BeiyangWorkbench
 DefaultGroupName={#Product}
 PrivilegesRequired=lowest
@@ -27,7 +27,7 @@ RestartApplications=no
 UninstallDisplayIcon={app}\{#Program}
 SetupIconFile=..\..\assets\wechat_todo.ico
 OutputDir=..\..\dist
-OutputBaseFilename=BeiyangWorkbench-4.0.0-win-x64-Setup
+OutputBaseFilename=BeiyangWorkbench-4.0.1-win-x64-Setup
 Compression=lzma2/fast
 SolidCompression=yes
 ; The isolated installation test writes no shell shortcuts or uninstall registry entry.

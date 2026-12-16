@@ -6,7 +6,7 @@
 100% 本地开源的 Windows **微信 + QQ + 企业微信三端融合**实时待办工作台与 AI 桥接工具
 
 <p>
-  <a href="https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v4.0.0"><img src="https://img.shields.io/badge/release-v4.0.0-10b981?style=flat-square" alt="Release v4.0.0" /></a>
+  <a href="https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.1"><img src="https://img.shields.io/badge/release-v4.0.1-10b981?style=flat-square" alt="Release v4.0.1" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-38bdf8?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/OS-Windows%2010%2F11%20%7C%20macOS%20(Apple%20Silicon)-0078d4?style=flat-square" alt="Windows 10/11 & macOS Apple Silicon" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square" alt="Python 3.10+" />
@@ -19,7 +19,7 @@
 
 </div>
 
-> **v4.0.0 正式发布！** [下载 Windows 安装包](https://github.com/shisisishi/wechat-agent-bridge/releases/download/v4.0.0/BeiyangWorkbench-4.0.0-win-x64-Setup.exe) · [查看发布说明](https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v4.0.0) · 升级前会自动备份任务数据库；首次使用按「配置向导」选择微信读取方式和会话范围即可。下方保留 v3.1 历史功能说明。
+> **v4.0.1 正式发布！** [下载 Windows 安装包](https://github.com/BACKt2049/course-workbench/releases/download/v4.0.1/BeiyangWorkbench-4.0.1-win-x64-Setup.exe) · [查看发布说明](https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.1) · 升级前会自动备份任务数据库；首次使用按「配置向导」选择微信读取方式和会话范围即可。下方保留 v3.1 历史功能说明。
 >
 > 首次使用请进入「来源与规则」，按账号选择需要整理的会话。空名单不采集，历史回看需指定日期。查看[北洋蓝首页](docs/assets/beiyang4_today.png)和[交接材料预览](docs/assets/beiyang4_handoff.png)。工作台只读聊天，打开 Codex 新对话后由本人核对和发送。工作成果验收与实际交付分别记录。
 
@@ -45,7 +45,7 @@
 
 ```text
 请在这台 Windows 电脑上帮我全自动部署并验证开源项目 wechat-agent-bridge（微信 + QQ + 企业微信三端融合本地待办工作台）：
-1. 检查 Windows、Python 3.10+、Git、pip（以及可选 Node.js 18+ 和 Ollama），克隆 https://github.com/shisisishi/wechat-agent-bridge.git 并先阅读 AGENTS.md。
+1. 检查 Windows、Python 3.10+、Git、pip（以及可选 Node.js 18+ 和 Ollama），克隆 https://github.com/BACKt2049/course-workbench.git 并先阅读 AGENTS.md。
 2. 创建隔离虚拟环境 .venv 并安装 requirements.txt；若需微信 4.x 本地解码且本机有 Node.js，编译 third_party\wechat-cli。
 3. 以严格只读方式运行 .venv\Scripts\python.exe run.py --detect，探测本机微信 4.x、QQNT、企业微信与 Ollama 状态（严禁登录账号、严禁注入进程或修改原库）。
 4. 只向我确认 2 个问题：(a) 启用哪些平台（微信 / QQ / 企业微信 / 三端融合）；(b) 选择本地免费 Ollama 还是 DeepSeek / OpenAI 兼容 API。
@@ -71,11 +71,11 @@ https://github.com/user-attachments/assets/7730e0b4-52b3-4a2e-9af7-6ffc2c8d52cc
 ---
 
 <a id="v4-highlights"></a>
-## 🆕 v4.0.0 发布亮点
+## 🆕 v4.0.1 发布亮点
 
 **北洋工作台 4.0** 把这套工具从三端消息待办，升级成面向课程、任务、证据、交接和验收的本地个人工作台。
 
-| 维度 | v4.0.0 新增能力 |
+| 维度 | v4.0.1 新增能力 |
 | :--- | :--- |
 | 🎓 **校园学习工作台** | 今日、课表、考试、成绩/进度与提醒；支持天津大学教务、知到等校园来源的只读同步（需本人授权） |
 | 🗂️ **两级分类 + AI 分类建议** | 内置 AI 优先归入已有二级分类；分类树为空或不合适时，会根据任务内容和来源消息摘要提出新的「一级 / 二级」分类建议，一键采用后自动创建分类；人工分类锁定后 AI 不再覆盖 |
@@ -211,7 +211,7 @@ flowchart LR
 
 ```powershell
 # 1. 克隆仓库并安装 Python 依赖（无需安装 C 编译器）
-git clone https://github.com/shisisishi/wechat-agent-bridge.git
+git clone https://github.com/BACKt2049/course-workbench.git
 cd wechat-agent-bridge
 pip install -r requirements.txt
 
@@ -254,10 +254,10 @@ python -m unittest discover -s tests -p "test_*.py" -v
 
 ### 🍎 macOS（Apple Silicon M1–M4 / Intel）快速开始
 
-响应社区 [Issue #2](https://github.com/shisisishi/wechat-agent-bridge/issues/2)，**v3.1.1 起原生支持 macOS 桌面端基础版与手动/回调导入**（`requirements.txt` 已自动按平台隔离 `pywin32`，Apple Silicon 无需额外编译）：
+响应社区 [Issue #2](https://github.com/BACKt2049/course-workbench/issues/2)，**v3.1.1 起原生支持 macOS 桌面端基础版与手动/回调导入**（`requirements.txt` 已自动按平台隔离 `pywin32`，Apple Silicon 无需额外编译）：
 
 ```bash
-git clone https://github.com/shisisishi/wechat-agent-bridge.git
+git clone https://github.com/BACKt2049/course-workbench.git
 cd wechat-agent-bridge
 python3 -m venv .venv
 source .venv/bin/activate
