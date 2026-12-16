@@ -1,12 +1,12 @@
 <div align="center">
 
-# 🟩🐧🏢 WeChat + QQ + WeCom Agent Bridge v3.1 — 3-in-1 Local AI To-Do Studio
+# Beiyang Workbench 4.0 — WeChat + QQ + WeCom 3-in-1 Local AI To-Do Studio
 
 **Never miss a deadline buried in WeChat, QQ, or WeCom (Enterprise WeChat) groups again.**
 100% open-source, local-first Windows **WeChat + QQ + WeCom 3-in-1** to-do desktop studio & AI bridge
 
 <p>
-  <a href="https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.1.1"><img src="https://img.shields.io/badge/release-v3.1.1-10b981?style=flat-square" alt="Release v3.1.1" /></a>
+  <a href="https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v4.0.0"><img src="https://img.shields.io/badge/release-v4.0.0-10b981?style=flat-square" alt="Release v4.0.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-38bdf8?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/OS-Windows%2010%2F11%20%7C%20macOS%20(Apple%20Silicon)-0078d4?style=flat-square" alt="Windows 10/11 & macOS Apple Silicon" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square" alt="Python 3.10+" />
@@ -15,11 +15,11 @@
   <img src="https://img.shields.io/badge/Updater-GitHub%20One--Click-f59e0b?style=flat-square" alt="GitHub Auto Updater" />
 </p>
 
-[📖 **Manual Setup Guide**](docs/MANUAL_SETUP_GUIDE.en.md) · [🤖 **Cross-PC AI Agent Prompts**](docs/AGENT_DEPLOY_PROMPTS.en.md) · [🐧 **QQ Community Group**](#-qq-community-group) · [🎬 **Watch Promo Video**](https://shisisishi.github.io/wechat-agent-bridge/) · [✨ Highlights](#-highlights) · [🔄 One-Click Updater](#-built-in-github-update-checker--safe-updater) · [🛠️ DIY Map](#-modular-diy-guide) · [中文文档](README.md)
+[📖 **Manual Setup Guide**](docs/MANUAL_SETUP_GUIDE.en.md) · [🤖 **Cross-PC AI Agent Prompts**](docs/AGENT_DEPLOY_PROMPTS.en.md) · [🐧 **QQ Community Group**](#-qq-community-group) · [🎬 **Watch Promo Video**](https://shisisishi.github.io/wechat-agent-bridge/) · [✨ v4.0 Highlights](#v4-highlights) · [🔄 One-Click Updater](#-built-in-github-update-checker--safe-updater) · [🛠️ DIY Map](#-modular-diy-guide) · [中文文档](README.md)
 
 </div>
 
-> **Development build 4.0.0-dev.** [Beiyang Workbench](docs/北洋工作台4.0-实施计划与交接.md#40-使用与验收记录) now runs in the desktop app and floating widget. [Back up your data](docs/工作台升级与验收.md#正式切换和回退) before starting `python run.py --app hybrid --mode both`. Existing theme choices are preserved. The v3.1 links below refer to an earlier release.
+> **v4.0.0 is released!** [Download the Windows installer](https://github.com/shisisishi/wechat-agent-bridge/releases/download/v4.0.0/BeiyangWorkbench-4.0.0-win-x64-Setup.exe) · [Release notes](https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v4.0.0) · Upgrades back up the task database automatically; first-time users can choose the WeChat reader and conversation scope in the setup guide. The v3.1 sections below are retained as historical feature notes.
 >
 > Choose conversations per account under **来源与规则**. The initial selection is empty. History requires an explicit date range. [Preview the dashboard](docs/assets/beiyang4_today.png) and [review a handoff](docs/assets/beiyang4_handoff.png). Chat adapters are read-only. Review and send the prefilled Codex prompt yourself. Accepting a file and delivering it are separate steps.
 
@@ -65,6 +65,22 @@ Scan to join for setup tips, bug reports, custom DIY skins, and feature ideas!
 </div>
 
 https://github.com/user-attachments/assets/7730e0b4-52b3-4a2e-9af7-6ffc2c8d52cc
+
+---
+
+<a id="v4-highlights"></a>
+## 🆕 v4.0.0 Release Highlights
+
+**Beiyang Workbench 4.0** turns the three-platform to-do bridge into a local workspace for courses, tasks, evidence, handoffs and review.
+
+| Area | New in v4.0.0 |
+| :--- | :--- |
+| 🎓 **Campus study workspace** | Today, timetable, exams, results/progress and reminders, with authorized read-only sync from Tianjin University academic sources and Zhidao |
+| 🗂️ **Two-level categories + AI proposals** | AI assigns existing second-level categories when they fit; when the tree is empty or unsuitable it proposes new parent/second-level categories from task content and bounded source-message excerpts. One click adopts and creates the path; human-locked categories are never overwritten |
+| 🪟 **Category-aware floating window** | Floating widget now has category filtering, category badges and the AI review queue; category management is consistent across the desktop window, floating widget and web workbench |
+| 📖 **Automatic read-only WeChat reader** | Bundled wechat-cli read-only components locate the running PC WeChat process and create a private read-only decrypted snapshot. No injection, hooking, write-back or message sending; the process-detection bug is fixed |
+| 🧩 **Unified task workspace** | Multiple identities, workspaces, evidence links, Codex new-chat handoffs, delivery/review states, reminders, Routines and campus workflows share one task model |
+| 📦 **Windows 4.0.0 installer** | No administrator rights, bundled Python/Qt/read-only components; in-place upgrades preserve tasks, settings and keys, with an automatic database backup before migration |
 
 ---
 

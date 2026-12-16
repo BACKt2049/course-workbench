@@ -1,12 +1,12 @@
 <div align="center">
 
-# 🟩🐧🏢 WeChat + QQ + WeCom Agent Bridge v3.1 — 微信 + QQ + 企业微信三端融合待办助手
+# 北洋工作台 4.0 — 微信 + QQ + 企业微信三端融合待办助手
 
 **微信群、QQ 群、企业微信群再多，也不怕漏事。**
 100% 本地开源的 Windows **微信 + QQ + 企业微信三端融合**实时待办工作台与 AI 桥接工具
 
 <p>
-  <a href="https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.1.1"><img src="https://img.shields.io/badge/release-v3.1.1-10b981?style=flat-square" alt="Release v3.1.1" /></a>
+  <a href="https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v4.0.0"><img src="https://img.shields.io/badge/release-v4.0.0-10b981?style=flat-square" alt="Release v4.0.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-38bdf8?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/OS-Windows%2010%2F11%20%7C%20macOS%20(Apple%20Silicon)-0078d4?style=flat-square" alt="Windows 10/11 & macOS Apple Silicon" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square" alt="Python 3.10+" />
@@ -15,11 +15,11 @@
   <img src="https://img.shields.io/badge/Updater-GitHub%20One--Click-f59e0b?style=flat-square" alt="GitHub Auto Updater" />
 </p>
 
-[📖 **保姆级手动部署指引**](docs/MANUAL_SETUP_GUIDE.md) · [🤖 **换台电脑 AI 一键部署提示词**](docs/AGENT_DEPLOY_PROMPTS.md) · [🐧 **QQ 交流群**](#-qq-交流群) · [🎬 **在线高清宣传视频**](https://shisisishi.github.io/wechat-agent-bridge/) · [✨ v3.1 核心亮点](#-核心亮点) · [🔄 一键安全更新](#-内置-github-一键检测与安全更新) · [🛠️ 自由 DIY](#-模块化自由-diy) · [English](README.en.md)
+[📖 **保姆级手动部署指引**](docs/MANUAL_SETUP_GUIDE.md) · [🤖 **换台电脑 AI 一键部署提示词**](docs/AGENT_DEPLOY_PROMPTS.md) · [🐧 **QQ 交流群**](#-qq-交流群) · [🎬 **在线高清宣传视频**](https://shisisishi.github.io/wechat-agent-bridge/) · [✨ v4.0 发布亮点](#v4-highlights) · [🔄 一键安全更新](#-内置-github-一键检测与安全更新) · [🛠️ 自由 DIY](#-模块化自由-diy) · [English](README.en.md)
 
 </div>
 
-> **当前工作区为 4.0.0-dev 开发版。** [北洋工作台 4.0](docs/北洋工作台4.0-实施计划与交接.md#40-使用与验收记录) 已接入正式桌面和浮窗。先看[备份和回退说明](docs/工作台升级与验收.md#正式切换和回退)，再双击「启动_校园学习工作台.bat」或运行 `python run.py --app hybrid --mode both`。下方 v3.1 发行链接对应旧版。
+> **v4.0.0 正式发布！** [下载 Windows 安装包](https://github.com/shisisishi/wechat-agent-bridge/releases/download/v4.0.0/BeiyangWorkbench-4.0.0-win-x64-Setup.exe) · [查看发布说明](https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v4.0.0) · 升级前会自动备份任务数据库；首次使用按「配置向导」选择微信读取方式和会话范围即可。下方保留 v3.1 历史功能说明。
 >
 > 首次使用请进入「来源与规则」，按账号选择需要整理的会话。空名单不采集，历史回看需指定日期。查看[北洋蓝首页](docs/assets/beiyang4_today.png)和[交接材料预览](docs/assets/beiyang4_handoff.png)。工作台只读聊天，打开 Codex 新对话后由本人核对和发送。工作成果验收与实际交付分别记录。
 
@@ -67,6 +67,22 @@
 </div>
 
 https://github.com/user-attachments/assets/7730e0b4-52b3-4a2e-9af7-6ffc2c8d52cc
+
+---
+
+<a id="v4-highlights"></a>
+## 🆕 v4.0.0 发布亮点
+
+**北洋工作台 4.0** 把这套工具从三端消息待办，升级成面向课程、任务、证据、交接和验收的本地个人工作台。
+
+| 维度 | v4.0.0 新增能力 |
+| :--- | :--- |
+| 🎓 **校园学习工作台** | 今日、课表、考试、成绩/进度与提醒；支持天津大学教务、知到等校园来源的只读同步（需本人授权） |
+| 🗂️ **两级分类 + AI 分类建议** | 内置 AI 优先归入已有二级分类；分类树为空或不合适时，会根据任务内容和来源消息摘要提出新的「一级 / 二级」分类建议，一键采用后自动创建分类；人工分类锁定后 AI 不再覆盖 |
+| 🪟 **悬浮窗分类兼容** | 悬浮窗新增分类筛选、分类标签和 AI 待确认列表；分类管理、分类筛选在桌面主窗、悬浮窗和 Web 工作台保持一致 |
+| 📖 **微信只读自动读取** | 使用随包 wechat-cli 只读内核自动定位桌面上运行的 PC 微信并生成私有只读解密副本；修复了进程识别问题；不注入、不 Hook、不写回原库、不发送消息 |
+| 🧩 **任务工作区与交接** | 多身份、工作区、证据关联、Codex 新对话交接、交付与验收状态、提醒、Routines 和学习工作台统一到任务模型 |
+| 📦 **Windows 4.0.0 安装包** | 免管理员权限，内含 Python、Qt 和只读组件；覆盖安装保留任务、设置和密钥，数据库升级前自动备份 |
 
 ---
 
