@@ -49,22 +49,7 @@
 6. 启动桌面工作台与置顶小浮窗（如 python run.py --app hybrid --mode both），并告诉我下次双击哪个 .bat 启动及如何一键检查更新。
 ```
 
----
 
-## 🐧 QQ 交流群
-
-<div align="center">
-
-**QQ 交流群（Wechat-agent-bridge）**
-欢迎进群交流安装配置、反馈 Bug、分享 DIY 皮肤或一起提需求！
-
-<img src="docs/assets/qq_group_qr.jpg" width="230" alt="QQ 交流群 Wechat-agent-bridge" />
-
-</div>
-
-https://github.com/user-attachments/assets/7730e0b4-52b3-4a2e-9af7-6ffc2c8d52cc
-
----
 
 <a id="v4-highlights"></a>
 ## 🆕 v4.0.1 发布亮点
