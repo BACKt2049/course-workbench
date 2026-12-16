@@ -192,15 +192,24 @@ class CodexCLIAdapter(AgentAdapter):
         bundle_dir = Path(bundle.bundle_dir)
         last_msg_path = bundle_dir / f"codex_last_{datetime.now().strftime('%H%M%S')}.md"
 
-        args = ["exec", "--skip-git-repo-check", "-C", str(bundle_dir), "-o", str(last_msg_path)]
+        # Keep the task title out of batch command lines. The process already
+        # starts in this snapshot, including when a Windows npm shim is used.
+        batch = bundle.source == "task" and Path(exe).suffix.lower() in (".bat", ".cmd")
+        relative = batch and not self.target.working_dir.strip()
+        args = ["exec", "--skip-git-repo-check", "-C", "." if relative else str(bundle_dir),
+                "-o", last_msg_path.name if relative else str(last_msg_path)]
         # Attach up to 5 image files natively via `-i`
         img_atts = [a.path for a in bundle.attachments if a.kind == "image" and Path(a.path).exists()][:5]
         for img in img_atts:
-            args.extend(["-i", img])
+            args.extend(["-i", Path(img).relative_to(bundle_dir).as_posix() if relative else img])
         for extra in self.target.extra_args:
             if extra not in args:
                 args.append(extra)
         args.append("-")
+        if batch:
+            from ..agent_bridge import check_batch_args
+
+            check_batch_args([exe, *args])
 
         if on_chunk:
             on_chunk(f"[Codex CLI] 启动执行（附件图片 {len(img_atts)} 张）...\n")
@@ -216,6 +225,12 @@ class CodexCLIAdapter(AgentAdapter):
             cancel_event=cancel_event,
         )
 
+        if bundle.source == "task" and rc == 0 and not aborted:
+            from ..task_workspace import inside
+            # Only consume the explicit final response, never the stream of status messages.
+            final = inside(bundle_dir, last_msg_path.name)
+            reply = final.read_text(encoding="utf-8-sig") if final.is_file() and final.stat().st_size <= 2_000_000 else ""
+            return DeliveryResult(ok=True, mode="cli_exec", summary="Codex CLI 进程已退出", output_text=reply)
         final_output = ""
         if last_msg_path.exists():
             final_output = last_msg_path.read_text(encoding="utf-8", errors="replace").strip()

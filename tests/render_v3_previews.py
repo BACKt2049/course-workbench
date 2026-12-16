@@ -12,12 +12,10 @@ from unittest.mock import patch
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ["WECHAT_BRIDGE_NO_UPDATE_CHECK"] = "1"
 if os.name == "nt":
-    win_fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
-    if win_fonts.is_dir():
+    if (win_fonts := Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts").is_dir():
         os.environ.setdefault("QT_QPA_FONTDIR", str(win_fonts))
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-if str(PROJECT_ROOT) not in sys.path:
+if str(PROJECT_ROOT := Path(__file__).resolve().parents[1]) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from PySide6.QtGui import QFont, QFontDatabase

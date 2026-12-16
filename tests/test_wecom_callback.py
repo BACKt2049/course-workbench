@@ -13,14 +13,12 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-if str(PROJECT_ROOT) not in sys.path:
+if str(PROJECT_ROOT := Path(__file__).resolve().parents[1]) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from wecom_todo.config import WeComConfig
 from wecom_todo.wecom_callback import (
     WeComCallbackServer,
-    WeComInboxStore,
     parse_wecom_webhook_json,
     parse_wecom_xml_message,
 )

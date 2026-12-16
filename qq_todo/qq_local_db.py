@@ -27,6 +27,7 @@ from typing import Any
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+from bridge.source_status import FetchBatch
 from .config import SQLITE_HEADER, detect_qq_nt_dbs
 from .qq_protobuf import extract_text_from_pb40800, is_recalled_pb40600
 from .qq_source import QQMessage
@@ -323,7 +324,6 @@ def decrypt_sqlcipher_db_pure_python(
             kdf_alg=cand_kdf,
             fast_kdf_alg=cand_fast,
         )
-        iv1 = page1[usable : usable + 16]
         stored_mac1 = page1[usable + 16 : usable + 16 + digest_len]
         calc_mac1 = _compute_page_hmac(hmac_key, page1[16 : usable + 16], 1, hmac_hash_name)
         if hmac.compare_digest(calc_mac1, stored_mac1):
@@ -610,7 +610,8 @@ class QQLocalDBReader:
                     "ok": False,
                     "source_mode": "local_db",
                     "latency_ms": int((time.perf_counter() - t0) * 1000),
-                    "message": f"本地 QQNT 数据库读取失败：{exc}",
+                    "reason": type(exc).__name__,
+                    "message": f"本地 QQNT 数据库读取失败：{type(exc).__name__}，请检查文件权限和 DB Key",
                 }
 
         latency_ms = int((time.perf_counter() - t0) * 1000)
@@ -633,13 +634,39 @@ class QQLocalDBReader:
             ),
         }
 
+    def list_sessions(self,limit: int=100) -> list[dict[str,Any]]:
+        """Read only peer IDs, timestamps and directory names from the read-only snapshot."""
+        with tempfile.TemporaryDirectory(prefix="qq_nt_directory_") as tmp:
+            plain,_=self._prepare_readable_sqlite(Path(tmp))
+            db=self._open_readonly(plain)
+            try:
+                tables=self._list_tables(db)
+                groups,users=self._load_name_maps(db,tables)
+                sessions=[]
+                for table,kind,names in (("group_msg_table","group",groups),("c2c_msg_table","private",users)):
+                    if table not in tables or (kind=="private" and not self.include_private_chats):
+                        continue
+                    cols=self._table_columns(db,table)
+                    peer="40030" if "40030" in cols else "40033"
+                    if not {peer,"40050"}<=cols:
+                        continue
+                    for key,stamp in db.execute(f"""SELECT [{peer}],max([40050]) FROM "{table}"
+                            GROUP BY [{peer}] ORDER BY 2 DESC LIMIT ?""",(limit,)):
+                        key=str(key or "").strip()
+                        if key:
+                            sessions.append(dict(chat_id=key,chat_name=names.get(key) or key,
+                                                 chat_type=kind,last_ts=int(stamp or 0)))
+                return sorted(sessions,key=lambda s:-s["last_ts"])[:limit]
+            finally:
+                db.close()
+
     def fetch_recent_messages(
         self,
         since_ts: int,
         limit: int = 500,
-    ) -> list[QQMessage]:
+    ) -> FetchBatch[QQMessage]:
         """Read and decode recent QQNT messages since `since_ts` (Unix seconds)."""
-        results: list[QQMessage] = []
+        results = FetchBatch[QQMessage]()
         since_val = int(since_ts or 0)
         lim = max(1, int(limit or 500))
 
@@ -736,4 +763,7 @@ class QQLocalDBReader:
                 conn.close()
 
         results.sort(key=lambda m: (m.timestamp, m.msg_id))
-        return results[-lim:]
+        del results[:-lim]
+        if _meta.get("bad_pages"):
+            results.fail("local_db_pages", sqlite3.DatabaseError())
+        return results

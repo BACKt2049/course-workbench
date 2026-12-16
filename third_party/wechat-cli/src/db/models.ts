@@ -1,5 +1,9 @@
 export interface Message {
   seq: number;
+  serverId?: string;
+  replyId?: string;
+  senderId?: string;
+  file?: { name: string; size?: number; md5?: string };
   time: string;
   talker: string;
   sender: string;
@@ -11,6 +15,9 @@ export interface Message {
   mediaPath?: string;
   emojiUrl?: string;
   appType?: number;
+  appTitle?: string;
+  forwardTree?: ForwardItem[];
+  truncated?: boolean;
   appUrl?: string;
   appThumbUrl?: string;
   appDescription?: string;
@@ -18,7 +25,7 @@ export interface Message {
   appArticles?: AppArticle[];
   referContent?: string;
   referSender?: string;
-  referSeq?: number;
+  referSeq?: string;
   locationLabel?: string;
   locationPoiName?: string;
   voiceDuration?: number;
@@ -29,9 +36,19 @@ export interface Message {
 
 export interface AppArticle {
   title: string;
+  author?: string;
   description?: string;
   url?: string;
   thumbUrl?: string;
+}
+
+export interface ForwardItem {
+  sender: string;
+  time: string;
+  kind: string;
+  content: string;
+  fileName?: string;
+  children?: ForwardItem[];
 }
 
 export interface Session {

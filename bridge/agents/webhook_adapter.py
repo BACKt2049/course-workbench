@@ -7,7 +7,6 @@ import threading
 import urllib.error
 import urllib.request
 from datetime import datetime
-from pathlib import Path
 
 from ..config import RESULTS_DIR, ensure_data_dirs
 from ..parser import ParsedBundle

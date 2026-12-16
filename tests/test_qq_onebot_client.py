@@ -14,8 +14,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-if str(PROJECT_ROOT) not in sys.path:
+if str(PROJECT_ROOT := Path(__file__).resolve().parents[1]) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 if not os.environ.get("QQ_TODO_HOME"):
     _QQ_TEST_HOME = Path(tempfile.mkdtemp(prefix="qq_onebot_home_"))
@@ -94,7 +93,7 @@ class OneBotClientTests(unittest.TestCase):
     def setUpClass(cls):
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         cls.port = cls.server.server_address[1]
-        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         cls.thread.start()
         cls.base = f"http://127.0.0.1:{cls.port}"
 

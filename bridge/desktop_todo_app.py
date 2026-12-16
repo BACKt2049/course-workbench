@@ -12,31 +12,36 @@ Automatically syncs live every 2.5s with:
 
 from __future__ import annotations
 
+from .task_details import render_cards, today, show_details, show_category_manager
+from .focus_panel import FocusPanel
+from uuid import uuid4
+from . import campus_theme
+from datetime import date, datetime
+
 import argparse
-import json
+import hashlib
+import logging
 import os
-import shutil
-import subprocess
 import sys
-import urllib.request
+from .http_client import local_opener
+from . import wechat_db_client
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import (
-    QEasingCurve,
-    QEvent,
-    QPoint,
+    QEventLoop,
+    QLockFile,
     QRect,
     QRectF,
     Qt,
     QThread,
+    QThreadPool,
     QTimer,
     QUrl,
-    QVariantAnimation,
     Signal,
 )
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtGui import (
-    QAction,
     QColor,
     QDesktopServices,
     QFont,
@@ -54,11 +59,9 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMainWindow,
     QMenu,
     QPlainTextEdit,
     QPushButton,
@@ -66,17 +69,24 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSpinBox,
     QStackedWidget,
-    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
 
 from . import __version__ as APP_VERSION
+from bridge import desktop_theme as theme
+from bridge.desktop_theme import STUDIO as _THEME_PALETTES
+from bridge.floating_widget import (
+    FloatingWidgetBase, ProgressRingBase, FloatingPillBase, DesktopControllerBase, TaskCardBase,
+    read_ui_state, write_ui_state, DesktopWindowBase, select_button,
+)
 from .auto_todo_worker import (
     WORKER_CONFIG_PATH,
     is_local_patrol_disabled,
     load_or_create_worker_config,
     run_single_cycle,
+    worker_wechat_url,
+    wechat_scope,
 )
 from .config import DATA_DIR, ensure_data_dirs
 from .hybrid_worker import (
@@ -89,9 +99,11 @@ from .hybrid_worker import (
     test_wecom_source,
 )
 from .lead_time import evaluate_task_lead_time, sort_tasks_with_lead_time
+from . import model_profiles as profiles
+from .model_profiles import PRESETS as LLM_PROVIDER_PRESETS
 from .llm_client import (
-    LLM_PROVIDER_PRESETS,
     list_available_models,
+    normalize_deepseek_base_url,
     resolve_llm_settings,
     test_llm_connection,
 )
@@ -104,10 +116,15 @@ from .updater import (
 )
 
 AI_BACKEND_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("rules", "内置本地规则（免配置）"),
     ("ollama", "本地部署 · Ollama（离线免费）"),
     ("deepseek", "DeepSeek 官方 API"),
     ("local_openai", "本地部署 · LM Studio / vLLM"),
-    ("openai_compatible", "自定义 OpenAI 兼容 API"),
+    ("zhipu", "智谱开放平台 · GLM"),
+    ("dashscope", "通义千问 DashScope"),
+    ("siliconflow", "硅基流动 SiliconFlow"),
+    ("openai_compatible", "OpenAI 兼容 API"),
+    ("gateway", "自定义兼容网关"),
     ("swarm", "关闭自动巡检 (手动模式)"),
 )
 
@@ -115,6 +132,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 WIDGET_UI_STATE_PATH = DATA_DIR / "widget_ui_state.json"
 
 THEME_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("tju", "天津大学 · 北洋蓝"),
     ("obsidian", "黑曜翡翠"),
     ("porcelain", "瓷白晨雾"),
     ("aurora", "极光赛博"),
@@ -143,234 +161,16 @@ PLATFORM_FILTER_OPTIONS: tuple[tuple[str, str], ...] = (
     ("qq", "QQ"),
     ("wecom", "企微"),
     ("manual", "手动"),
+    ("course", "课程"),
 )
 
-_THEME_PALETTES: dict[str, dict[str, str]] = {
-    "obsidian": {
-        "text": "#f1f5f9",
-        "title": "#f8fafc",
-        "muted": "#94a3b8",
-        "done": "#64748b",
-        "bg": "#070b14",
-        "sidebar": "#0c1324",
-        "border": "#1e293b",
-        "shell_bg": "rgba(12, 19, 36, 242)",
-        "shell_border": "rgba(148, 163, 184, 58)",
-        "header_bg": "rgba(7, 193, 96, 26)",
-        "banner_bg": "rgba(15, 23, 42, 180)",
-        "foot_bg": "rgba(7, 11, 20, 160)",
-        "card_bg": "rgba(22, 33, 56, 215)",
-        "card_hover": "rgba(26, 40, 66, 235)",
-        "card_border": "rgba(148, 163, 184, 38)",
-        "card_adv_bg": "rgba(34, 30, 52, 230)",
-        "card_exp_bg": "rgba(18, 24, 38, 175)",
-        "card_done_bg": "rgba(15, 23, 42, 145)",
-        "panel_bg": "#0f172a",
-        "input_bg": "#131d33",
-        "input_border": "#26354d",
-        "btn_bg": "#17233b",
-        "btn_hover": "#1e2e4d",
-        "btn_text": "#e2e8f0",
-        "accent": "#07c160",
-        "accent_hover": "#10b981",
-        "accent_soft": "rgba(7, 193, 96, 42)",
-        "accent_border": "rgba(7, 193, 96, 120)",
-        "accent_text": "#34d399",
-        "nav_hover": "#162238",
-        "icon_bg": "rgba(30, 41, 59, 150)",
-        "icon_hover": "rgba(51, 65, 85, 210)",
-    },
-    "porcelain": {
-        "text": "#1e293b",
-        "title": "#0f172a",
-        "muted": "#64748b",
-        "done": "#94a3b8",
-        "bg": "#f4f7fb",
-        "sidebar": "#ffffff",
-        "border": "#e2e8f0",
-        "shell_bg": "rgba(255, 255, 255, 248)",
-        "shell_border": "rgba(148, 163, 184, 110)",
-        "header_bg": "rgba(16, 185, 129, 24)",
-        "banner_bg": "rgba(241, 245, 249, 235)",
-        "foot_bg": "rgba(248, 250, 252, 240)",
-        "card_bg": "#ffffff",
-        "card_hover": "#f8fafc",
-        "card_border": "#e2e8f0",
-        "card_adv_bg": "#fffbeb",
-        "card_exp_bg": "#fff1f2",
-        "card_done_bg": "#f8fafc",
-        "panel_bg": "#ffffff",
-        "input_bg": "#f8fafc",
-        "input_border": "#cbd5e1",
-        "btn_bg": "#f1f5f9",
-        "btn_hover": "#e2e8f0",
-        "btn_text": "#1e293b",
-        "accent": "#059669",
-        "accent_hover": "#10b981",
-        "accent_soft": "rgba(16, 185, 129, 32)",
-        "accent_border": "rgba(5, 150, 105, 110)",
-        "accent_text": "#047857",
-        "nav_hover": "#f1f5f9",
-        "icon_bg": "rgba(226, 232, 240, 190)",
-        "icon_hover": "rgba(203, 213, 225, 235)",
-    },
-    "aurora": {
-        "text": "#eef2ff",
-        "title": "#ffffff",
-        "muted": "#a5b4fc",
-        "done": "#6366f1",
-        "bg": "#090717",
-        "sidebar": "#110e26",
-        "border": "#27204d",
-        "shell_bg": "rgba(17, 14, 38, 244)",
-        "shell_border": "rgba(129, 140, 248, 80)",
-        "header_bg": "rgba(6, 182, 212, 34)",
-        "banner_bg": "rgba(23, 19, 52, 210)",
-        "foot_bg": "rgba(12, 9, 28, 195)",
-        "card_bg": "rgba(28, 23, 62, 222)",
-        "card_hover": "rgba(38, 31, 82, 240)",
-        "card_border": "rgba(129, 140, 248, 56)",
-        "card_adv_bg": "rgba(49, 31, 74, 232)",
-        "card_exp_bg": "rgba(39, 18, 46, 200)",
-        "card_done_bg": "rgba(20, 17, 44, 165)",
-        "panel_bg": "#151130",
-        "input_bg": "#1b163d",
-        "input_border": "#37306b",
-        "btn_bg": "#211b4a",
-        "btn_hover": "#2d2563",
-        "btn_text": "#e0e7ff",
-        "accent": "#06b6d4",
-        "accent_hover": "#22d3ee",
-        "accent_soft": "rgba(6, 182, 212, 42)",
-        "accent_border": "rgba(34, 211, 238, 130)",
-        "accent_text": "#67e8f9",
-        "nav_hover": "#1d1742",
-        "icon_bg": "rgba(49, 46, 129, 145)",
-        "icon_hover": "rgba(67, 56, 202, 200)",
-    },
-    "warm_paper": {
-        "text": "#292524",
-        "title": "#1c1917",
-        "muted": "#78716c",
-        "done": "#a8a29e",
-        "bg": "#f6f1e7",
-        "sidebar": "#fbf8f2",
-        "border": "#e7dfd2",
-        "shell_bg": "rgba(251, 248, 242, 248)",
-        "shell_border": "rgba(168, 162, 158, 115)",
-        "header_bg": "rgba(180, 83, 9, 22)",
-        "banner_bg": "rgba(245, 239, 228, 238)",
-        "foot_bg": "rgba(246, 241, 231, 242)",
-        "card_bg": "#fffdf9",
-        "card_hover": "#faf6ee",
-        "card_border": "#e5dccb",
-        "card_adv_bg": "#fef3c7",
-        "card_exp_bg": "#ffe4e6",
-        "card_done_bg": "#f5f0e6",
-        "panel_bg": "#fffdf9",
-        "input_bg": "#faf6ee",
-        "input_border": "#d6cbb8",
-        "btn_bg": "#f1eadc",
-        "btn_hover": "#e7decb",
-        "btn_text": "#292524",
-        "accent": "#2f855a",
-        "accent_hover": "#38a169",
-        "accent_soft": "rgba(47, 133, 90, 30)",
-        "accent_border": "rgba(47, 133, 90, 115)",
-        "accent_text": "#276749",
-        "nav_hover": "#f1eadc",
-        "icon_bg": "rgba(231, 223, 210, 195)",
-        "icon_hover": "rgba(214, 203, 184, 235)",
-    },
-    "qq_midnight": {
-        "text": "#f1f5f9",
-        "title": "#f8fafc",
-        "muted": "#94a3b8",
-        "done": "#64748b",
-        "bg": "#070d18",
-        "sidebar": "#0b1426",
-        "border": "#1d2d4a",
-        "shell_bg": "rgba(11, 20, 38, 244)",
-        "shell_border": "rgba(56, 189, 248, 76)",
-        "header_bg": "rgba(18, 183, 245, 32)",
-        "banner_bg": "rgba(15, 26, 45, 212)",
-        "foot_bg": "rgba(7, 13, 24, 185)",
-        "card_bg": "rgba(16, 28, 50, 224)",
-        "card_hover": "rgba(22, 39, 68, 242)",
-        "card_border": "rgba(56, 189, 248, 48)",
-        "card_adv_bg": "rgba(42, 31, 56, 232)",
-        "card_exp_bg": "rgba(38, 20, 38, 196)",
-        "card_done_bg": "rgba(12, 20, 35, 165)",
-        "panel_bg": "#0f1a2d",
-        "input_bg": "#111f36",
-        "input_border": "#263a5c",
-        "btn_bg": "#152540",
-        "btn_hover": "#1d3254",
-        "btn_text": "#e2e8f0",
-        "accent": "#0ea5e9",
-        "accent_hover": "#38bdf8",
-        "accent_soft": "rgba(18, 183, 245, 42)",
-        "accent_border": "rgba(56, 189, 248, 132)",
-        "accent_text": "#38bdf8",
-        "nav_hover": "#14223a",
-        "icon_bg": "rgba(30, 48, 77, 165)",
-        "icon_hover": "rgba(46, 72, 112, 220)",
-    },
-    "wecom-indigo": {
-        "text": "#f1f5f9",
-        "title": "#f8fafc",
-        "muted": "#94a3b8",
-        "done": "#64748b",
-        "bg": "#0b1120",
-        "sidebar": "#0f172a",
-        "border": "#1e3a5f",
-        "shell_bg": "rgba(15, 23, 42, 246)",
-        "shell_border": "rgba(56, 189, 248, 86)",
-        "header_bg": "rgba(37, 99, 235, 38)",
-        "banner_bg": "rgba(15, 23, 42, 218)",
-        "foot_bg": "rgba(11, 17, 32, 196)",
-        "card_bg": "rgba(20, 32, 58, 228)",
-        "card_hover": "rgba(27, 45, 82, 242)",
-        "card_border": "rgba(37, 99, 235, 72)",
-        "card_adv_bg": "rgba(38, 33, 66, 232)",
-        "card_exp_bg": "rgba(42, 21, 44, 198)",
-        "card_done_bg": "rgba(15, 23, 42, 168)",
-        "panel_bg": "#0f172a",
-        "input_bg": "#142038",
-        "input_border": "#25406b",
-        "btn_bg": "#172747",
-        "btn_hover": "#1e3461",
-        "btn_text": "#dbeafe",
-        "accent": "#2563eb",
-        "accent_hover": "#38bdf8",
-        "accent_soft": "rgba(37, 99, 235, 52)",
-        "accent_border": "rgba(56, 189, 248, 138)",
-        "accent_text": "#38bdf8",
-        "nav_hover": "#162645",
-        "icon_bg": "rgba(30, 58, 95, 170)",
-        "icon_hover": "rgba(37, 99, 235, 190)",
-    },
-}
-
-
 def load_widget_ui_state(state_path: Path = WIDGET_UI_STATE_PATH) -> dict[str, Any]:
-    if not state_path.is_file():
-        return {}
-    try:
-        raw = json.loads(state_path.read_text(encoding="utf-8"))
-        return raw if isinstance(raw, dict) else {}
-    except Exception:
-        return {}
+    return read_ui_state(state_path)
 
 
 def save_widget_ui_state(data: dict[str, Any], state_path: Path = WIDGET_UI_STATE_PATH) -> None:
-    try:
-        state_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = state_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(state_path)
-    except Exception:
-        pass
+    write_ui_state(data, state_path)
+
 
 def _normalize_theme_id(theme_id: str | None, *, default: str = "obsidian") -> str:
     tid = str(theme_id or default).strip().lower()
@@ -380,7 +180,7 @@ def _normalize_theme_id(theme_id: str | None, *, default: str = "obsidian") -> s
 
 
 def _is_light_theme(theme_id: str) -> bool:
-    return _normalize_theme_id(theme_id) in {"porcelain", "warm_paper"}
+    return _normalize_theme_id(theme_id) in {"tju", "porcelain", "warm_paper"}
 
 
 def _get_theme_palette(theme_id: str) -> dict[str, str]:
@@ -389,75 +189,69 @@ def _get_theme_palette(theme_id: str) -> dict[str, str]:
 
 def build_theme_qss(theme_id: str = "obsidian") -> str:
     p = _get_theme_palette(theme_id)
+    on_accent = "#061728" if _normalize_theme_id(theme_id) in ("obsidian", "aurora", "qq_midnight") else "#ffffff"
+    check_asset = campus_theme.ASSETS / ("checked.svg" if on_accent == "#ffffff" else "checked-dark.svg")
+    assets = campus_theme.ASSETS.as_posix()
     return f"""
 QWidget {{
     font-family: "Microsoft YaHei UI", "Segoe UI Variable", "Microsoft YaHei", "PingFang SC", sans-serif;
     color: {p['text']};
 }}
 QMainWindow, #MainRoot {{ background-color: {p['bg']}; }}
-#Sidebar {{ background-color: {p['sidebar']}; border-right: 1px solid {p['border']}; }}
-#BrandTitle, #PageHeading, #KpiRatio {{ color: {p['title']}; background: transparent; }}
-#BrandSub, #LogMeta {{ color: {p['accent_text']}; background: transparent; }}
-#TaskTitle {{ color: {p['title']}; background: transparent; }}
-#TaskTitleDone {{ color: {p['done']}; background: transparent; }}
-#TaskDetail, #MutedLabel, #SectionHeading {{ color: {p['muted']}; background: transparent; }}
+QDialog, QDialog QWidget, QFrame#TaskPanel, QTabWidget::pane,
+QTabWidget > QStackedWidget, QScrollArea > QWidget > QWidget {{
+    background-color: {p['panel_bg']}; color: {p['text']};
+}}
+QFrame#TaskPanel {{ border: 0; }}
+QDialog QLabel, QDialog QCheckBox {{ color: {p['text']}; background: transparent; }}
+{theme.headings(p, 'LogMeta')}
 #LogBody {{ color: {p['text']}; background: transparent; }}
-#FloatingShell {{
-    background-color: {p['shell_bg']};
-    border: 1px solid {p['shell_border']};
-    border-radius: 18px;
-}}
-#FloatingHeader {{
-    background-color: {p['header_bg']};
-    border-top-left-radius: 17px; border-top-right-radius: 17px;
-    border-bottom: 1px solid {p['card_border']};
-}}
-#StatusBanner {{
-    background-color: {p['banner_bg']};
-    border-bottom: 1px solid {p['card_border']};
-    color: {p['muted']}; font-size: 11px; padding: 6px 12px;
-}}
-#TaskCard {{ background-color: {p['card_bg']}; border: 1px solid {p['card_border']}; border-radius: 12px; }}
-#TaskCard:hover {{ border: 1px solid {p['accent_border']}; background-color: {p['card_hover']}; }}
+{theme.floating(p, 12)}
 #TaskCardAdvance {{ background-color: {p['card_adv_bg']}; border: 1px solid rgba(251, 191, 36, 155); border-radius: 12px; }}
 #TaskCardExpired {{ background-color: {p['card_exp_bg']}; border: 1px solid rgba(244, 63, 94, 95); border-radius: 12px; }}
-#TaskCardDone {{ background-color: {p['card_done_bg']}; border: 1px solid {p['card_border']}; border-radius: 12px; }}
-#KpiCard, #PanelCard, #ThemeCard {{ background-color: {p['panel_bg']}; border: 1px solid {p['border']}; border-radius: 14px; }}
-#KpiCard:hover, #PanelCard:hover {{ border: 1px solid {p['accent_border']}; }}
-QLineEdit, QComboBox, QSpinBox {{
+{theme.panels(p)}
+QTabBar::tab {{ background: {p['btn_bg']}; padding: 9px 16px; color:{p['muted']}; }}
+QTabBar::tab:selected {{ background:{p['accent_soft']}; color:{p['accent_text']}; border-bottom:2px solid {p['accent']}; }}
+QDialog QLineEdit, QDialog QComboBox, QDialog QSpinBox, QDialog QPlainTextEdit, QDialog QTextBrowser,
+QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextBrowser {{
     background-color: {p['input_bg']}; border: 1px solid {p['input_border']};
     border-radius: 9px; padding: 6px 11px; min-height: 22px; color: {p['text']}; font-size: 12.5px;
-    selection-background-color: {p['accent']};
+    selection-background-color: {p['accent']}; selection-color: {on_accent};
+    placeholder-text-color: {p['muted']};
 }}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{ border: 1px solid {p['accent']}; }}
 QComboBox::drop-down {{ border: none; width: 24px; }}
-QComboBox QAbstractItemView {{
-    background-color: {p['panel_bg']}; color: {p['text']};
-    border: 1px solid {p['input_border']}; selection-background-color: {p['accent']}; selection-color: #ffffff;
-}}
-QPushButton {{
-    background-color: {p['btn_bg']}; border: 1px solid {p['input_border']};
-    border-radius: 9px; padding: 6px 12px; color: {p['btn_text']}; font-size: 12px; font-weight: 600;
-}}
-QPushButton:hover {{ background-color: {p['btn_hover']}; border-color: {p['accent_border']}; color: {p['title']}; }}
-QPushButton[primary="true"] {{ background-color: {p['accent']}; border: 1px solid {p['accent_hover']}; color: #ffffff; }}
-QPushButton[primary="true"]:hover {{ background-color: {p['accent_hover']}; color: #ffffff; }}
-QPushButton[primary="true"]:disabled {{ background-color: {p['border']}; color: {p['muted']}; border-color: {p['border']}; }}
+QComboBox::down-arrow {{ image: url("{assets}/down.svg"); width: 15px; height: 15px; }}
+QSpinBox {{ padding-right: 24px; }}
+QSpinBox::up-button, QSpinBox::down-button {{ width: 20px; border: none; background: transparent; }}
+QSpinBox::up-button {{ subcontrol-origin: border; subcontrol-position: top right; }}
+QSpinBox::down-button {{ subcontrol-origin: border; subcontrol-position: bottom right; }}
+QSpinBox::up-arrow {{ image: url("{assets}/up.svg"); width: 14px; height: 14px; }}
+QSpinBox::down-arrow {{ image: url("{assets}/down.svg"); width: 14px; height: 14px; }}
+{theme.buttons(p, on_accent)}
+QPushButton#DesktopTools {{ padding: 5px 10px 5px 5px; }}
+QPushButton#DesktopTools::menu-indicator {{ subcontrol-position: right center; right: 4px; }}
+QPushButton[primary="true"] {{ background-color: {p['accent']}; border: 1px solid {p['accent_hover']}; color: {on_accent}; }}
+QPushButton[primary="true"]:hover {{ background-color: {p['accent_hover']}; color: {on_accent}; }}
+QPushButton[primary="true"]:disabled {{ background-color: {p['btn_bg']}; color: {p['muted']}; border-color: {p['border']}; }}
 QPushButton[chip="true"] {{
     border-radius: 13px; padding: 4px 11px; font-size: 11.5px; background-color: {p['input_bg']}; color: {p['muted']};
 }}
 QPushButton[chip="true"]:hover {{ color: {p['title']}; border-color: {p['accent_border']}; }}
-QPushButton[chip="true"][active="true"] {{ background-color: {p['accent']}; border-color: {p['accent']}; color: #ffffff; }}
+QPushButton[chip="true"][active="true"] {{ background-color: {p['accent']}; border-color: {p['accent']}; color: {on_accent}; }}
 QPushButton[platChip="true"] {{
     border-radius: 12px; padding: 3px 8px; font-size: 11px; font-weight: 700;
     background-color: {p['input_bg']}; border: 1px solid {p['input_border']}; color: {p['muted']};
 }}
 QPushButton[platChip="true"]:hover {{ color: {p['title']}; border-color: {p['accent_border']}; }}
-QPushButton[platChip="true"][active="true"] {{ background-color: {p['accent']}; border-color: {p['accent']}; color: #ffffff; }}
-QPushButton[platChip="true"][platform="wechat"][active="true"] {{ background-color: #059669; border-color: #10b981; color: #ffffff; }}
-QPushButton[platChip="true"][platform="qq"][active="true"] {{ background-color: #0284c7; border-color: #12b7f5; color: #ffffff; }}
-QPushButton[platChip="true"][platform="wecom"][active="true"] {{ background-color: #2563eb; border-color: #38bdf8; color: #ffffff; }}
-QPushButton[platChip="true"][platform="manual"][active="true"] {{ background-color: #475569; border-color: #64748b; color: #ffffff; }}
+QPushButton[platChip="true"][active="true"] {{ background-color: {p['accent']}; border-color: {p['accent']}; color: {on_accent}; }}
+QPushButton[platChip="true"][platform="wechat"][active="true"] {{ background-color: #046346; border-color: #057451; color: white; }}
+QPushButton[platChip="true"][platform="qq"][active="true"] {{ background-color: #035e91; border-color: #046ba3; color: white; }}
+QPushButton[platChip="true"][platform="wecom"][active="true"] {{ background-color: #1d4ed8; border-color: #2563eb; color: white; }}
+QPushButton[platChip="true"][platform="manual"][active="true"] {{ background-color: #475569; border-color: #64748b; color: white; }}
+QMenu, QToolTip {{ color: {p['text']}; background-color: {p['panel_bg']}; border: 1px solid {p['input_border']}; }}
+QMenu::item {{ padding: 7px 14px; }}
+QMenu::item:selected {{ background-color: {p['accent']}; color: {on_accent}; }}
 #UpdateBanner {{
     background-color: {p['accent_soft']};
     border-bottom: 1px solid {p['accent_border']};
@@ -465,14 +259,7 @@ QPushButton[platChip="true"][platform="manual"][active="true"] {{ background-col
 #UpdateBannerText {{
     color: {p['title']}; font-size: 12.5px; font-weight: 700; background: transparent;
 }}
-QPushButton[nav="true"] {{
-    text-align: left; padding: 10px 14px; border-radius: 10px;
-    border: 1px solid transparent; background-color: transparent; color: {p['muted']}; font-size: 13px;
-}}
-QPushButton[nav="true"]:hover {{ background-color: {p['nav_hover']}; color: {p['title']}; }}
-QPushButton[nav="true"][active="true"] {{
-    background-color: {p['accent_soft']}; border: 1px solid {p['accent_border']}; color: {p['accent_text']};
-}}
+{theme.navigation(p)}
 QPushButton[iconBtn="true"] {{
     padding: 4px 7px; border-radius: 8px; background-color: {p['icon_bg']};
     border: 1px solid {p['card_border']}; font-size: 12px;
@@ -482,27 +269,25 @@ QPushButton[danger="true"] {{ background-color: transparent; border: none; color
 QPushButton[danger="true"]:hover {{ color: #fb7185; background-color: rgba(244, 63, 94, 35); border-radius: 6px; }}
 QCheckBox::indicator {{ width: 19px; height: 19px; border-radius: 6px; border: 2px solid {p['input_border']}; background-color: {p['panel_bg']}; }}
 QCheckBox::indicator:hover {{ border-color: {p['accent']}; }}
-QCheckBox::indicator:checked {{ background-color: {p['accent']}; border-color: {p['accent']}; }}
-QScrollArea {{ background: transparent; border: none; }}
-QScrollBar:vertical {{ background: transparent; width: 6px; margin: 2px 0; }}
-QScrollBar::handle:vertical {{ background: rgba(148, 163, 184, 70); border-radius: 3px; min-height: 28px; }}
-QScrollBar::handle:vertical:hover {{ background: {p['accent_border']}; }}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
-"""
+QCheckBox::indicator:checked {{
+    background-color: {p['accent']}; border-color: {p['accent']}; image: url("{check_asset.as_posix()}");
+}}
+{theme.scroll(p, 70)}
+""" + (campus_theme.CAMPUS_QSS if _normalize_theme_id(theme_id) == "tju" else "")
 
 
 OBSIDIAN_QSS = build_theme_qss("obsidian")
 
 
-def make_app_icon(size: int = 64) -> QIcon:
+def make_app_icon(size: int = 64, *, campus: bool = False) -> QIcon:
     pix = QPixmap(size, size)
     pix.fill(Qt.GlobalColor.transparent)
     p = QPainter(pix)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     grad = QLinearGradient(0, 0, size, size)
-    grad.setColorAt(0.0, QColor("#07c160"))
-    grad.setColorAt(0.6, QColor("#10b981"))
-    grad.setColorAt(1.0, QColor("#06b6d4"))
+    grad.setColorAt(0.0, QColor("#3371a4" if campus else "#07c160"))
+    grad.setColorAt(0.6, QColor("#014c83" if campus else "#10b981"))
+    grad.setColorAt(1.0, QColor("#012e57" if campus else "#06b6d4"))
     path = QPainterPath()
     path.addRoundedRect(QRectF(2, 2, size - 4, size - 4), size * 0.25, size * 0.25)
     p.fillPath(path, grad)
@@ -518,7 +303,7 @@ def make_app_icon(size: int = 64) -> QIcon:
 
 
 def _check_local_http(url: str, timeout: float = 1.8) -> bool:
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = local_opener()
     try:
         with opener.open(url, timeout=timeout) as resp:
             return resp.status == 200
@@ -527,119 +312,32 @@ def _check_local_http(url: str, timeout: float = 1.8) -> bool:
 
 
 def ensure_background_wechat_service() -> None:
-    """Start local wechat-cli web service silently if port 5200 is down."""
-    if _check_local_http("http://127.0.0.1:5200/api/health", timeout=1.5):
-        return
-    wechat_dir = PROJECT_ROOT / "third_party" / "wechat-cli"
-    dist_entry = wechat_dir / "dist" / "index.js"
-    node_bin = shutil.which("node")
-    if not node_bin:
-        for cand in (
-            Path(r"C:\Program Files\nodejs\node.exe"),
-            Path(r"C:\Program Files (x86)\nodejs\node.exe"),
-            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "nodejs" / "node.exe",
-        ):
-            if cand.is_file():
-                node_bin = str(cand)
-                break
-    if not dist_entry.is_file() or not node_bin:
-        return
-    env = os.environ.copy()
-    env["HOST"] = "127.0.0.1"
-    env["PORT"] = "5200"
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     try:
-        subprocess.Popen(
-            [node_bin, str(dist_entry), "web"],
-            cwd=str(wechat_dir),
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            close_fds=True,
-            creationflags=flags,
-        )
-    except Exception:
-        pass
+        cfg = load_or_create_worker_config()
+        if wechat_db_client.native_mode(cfg):
+            return
+        url, directory = worker_wechat_url(cfg), cfg.get("wechat_cli_dir", "")
+        if not directory and url == wechat_db_client.DEFAULT_WECHAT_URL.rstrip("/"):
+            with InboxStore()._connect() as db:
+                if not any(wechat_scope(db)):
+                    return
+        wechat_db_client.ensure_wechat_cli_service(base_url=url, cli_dir=directory, detach=True)
+        report = wechat_db_client.diagnose_wechat_connection(url, directory, worker_cfg=cfg)
+        if report["code"] != "ready":
+            logging.warning("微信连接 [%s] %s %s", report["code"], report["detail"], report["action_hint"])
+    except (OSError, ValueError, RecursionError) as exc:
+        logging.warning("后台服务配置不可用 (%s)", type(exc).__name__)
 
 
-class ProgressRingWidget(QWidget):
-    """Animated circular completion progress ring."""
+class ProgressRingWidget(ProgressRingBase):
+    min_diameter, max_diameter = 26, 64
+    min_stroke, stroke_ratio, track_alpha = 3.0, 0.1, 58
+    palette_for = staticmethod(_get_theme_palette)
+    normalize_theme = staticmethod(_normalize_theme_id)
+    light_theme = staticmethod(_is_light_theme)
 
     def __init__(self, diameter: int = 38, parent: QWidget | None = None, *, theme_id: str = "obsidian"):
-        super().__init__(parent)
-        self._diameter = diameter
-        self._pct: float = 0.0
-        self._has_initial_value: bool = False
-        self._theme_id = str(theme_id or "obsidian").strip().lower()
-        self.setFixedSize(diameter, diameter)
-        self._anim = QVariantAnimation(self)
-        self._anim.setDuration(420)
-        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._anim.valueChanged.connect(self._on_anim_val)
-
-    def set_theme(self, theme_id: str) -> None:
-        tid = _normalize_theme_id(theme_id)
-        if tid != self._theme_id:
-            self._theme_id = tid
-            self.update()
-
-    def _on_anim_val(self, val: Any) -> None:
-        self._pct = float(val)
-        self.update()
-
-    def set_diameter(self, diameter: int) -> None:
-        d = max(26, min(64, int(diameter)))
-        if d != self._diameter:
-            self._diameter = d
-            self.setFixedSize(d, d)
-            self.update()
-
-    def set_percent(self, pct: float, *, animate: bool | None = None) -> None:
-        clamped = max(0.0, min(100.0, float(pct)))
-        should_animate = animate if animate is not None else (self._has_initial_value and self.isVisible())
-        self._has_initial_value = True
-        if (not should_animate) or abs(clamped - self._pct) < 0.2:
-            self._anim.stop()
-            self._pct = clamped
-            self.update()
-            return
-        self._anim.stop()
-        self._anim.setStartValue(self._pct)
-        self._anim.setEndValue(clamped)
-        self._anim.start()
-
-    def paintEvent(self, _event: Any) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        stroke = max(3.0, self._diameter * 0.1)
-        rect = QRectF(stroke, stroke, self._diameter - stroke * 2, self._diameter - stroke * 2)
-        pal = _get_theme_palette(self._theme_id)
-        is_light = _is_light_theme(self._theme_id)
-
-        track_color = QColor(100, 116, 139, 58) if is_light else QColor(148, 163, 184, 52)
-        track_pen = QPen(track_color, stroke)
-        track_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        p.setPen(track_pen)
-        p.drawEllipse(rect)
-
-        if self._pct > 0:
-            grad = QLinearGradient(0, 0, self._diameter, self._diameter)
-            grad.setColorAt(0.0, QColor(pal["accent"]))
-            grad.setColorAt(1.0, QColor(pal["accent_hover"] if is_light else "#06b6d4"))
-            arc_pen = QPen(grad, stroke)
-            arc_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            p.setPen(arc_pen)
-            span = int(-round((self._pct / 100.0) * 360 * 16))
-            p.drawArc(rect, 90 * 16, span)
-
-        p.setPen(QColor(pal["title"]))
-        font = QFont(self.font())
-        font.setBold(True)
-        font.setPointSize(max(7, int(self._diameter * 0.21)))
-        p.setFont(font)
-        p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, f"{int(round(self._pct))}%")
-        p.end()
+        super().__init__(diameter, parent, str(theme_id or "obsidian").strip().lower())
 
 
 def _normalize_app_mode(app_mode: str | None = None) -> str:
@@ -655,7 +353,7 @@ def _default_theme_for_app_mode(app_mode: str) -> str:
     env_theme = os.environ.get("WECHAT_BRIDGE_DEFAULT_THEME", "").strip()
     if env_theme:
         return _normalize_theme_id(env_theme)
-    return "wecom-indigo" if _normalize_app_mode(app_mode) == "wecom" else "obsidian"
+    return "wecom-indigo" if _normalize_app_mode(app_mode) == "wecom" else "tju"
 
 
 def _is_update_check_suppressed() -> bool:
@@ -668,6 +366,7 @@ def _is_update_check_suppressed() -> bool:
 
 class PatrolWorkerThread(QThread):
     finished_result = Signal(dict)
+    progress_update = Signal(str)
 
     def __init__(
         self,
@@ -689,6 +388,8 @@ class PatrolWorkerThread(QThread):
         self._hybrid_config_path = hybrid_config_path
 
     def run(self) -> None:
+        max_seconds = 40.0 if self._force_refresh else 90.0
+        max_batches = 12 if self._force_refresh else None
         try:
             cfg = load_or_create_worker_config(config_path=self._worker_config_path)
             if self._app_mode == "hybrid":
@@ -700,6 +401,10 @@ class PatrolWorkerThread(QThread):
                     worker_cfg=cfg,
                     hybrid_cfg=hcfg,
                     lookback_hours=self._lookback_hours,
+                    max_seconds=max_seconds,
+                    max_batches=max_batches,
+                    on_progress=self.progress_update.emit,
+                    cancel_check=self.isInterruptionRequested,
                 )
             elif self._app_mode == "wecom":
                 hcfg = load_or_create_hybrid_config(config_path=self._hybrid_config_path)
@@ -710,6 +415,10 @@ class PatrolWorkerThread(QThread):
                     worker_cfg=cfg,
                     hybrid_cfg=hcfg,
                     lookback_hours=self._lookback_hours,
+                    max_seconds=max_seconds,
+                    max_batches=max_batches,
+                    on_progress=self.progress_update.emit,
+                    cancel_check=self.isInterruptionRequested,
                 )
             else:
                 res = run_single_cycle(
@@ -717,9 +426,13 @@ class PatrolWorkerThread(QThread):
                     store=self._store,
                     force_refresh=self._force_refresh,
                     lookback_hours=self._lookback_hours,
+                    max_seconds=max_seconds,
+                    max_batches=max_batches,
+                    on_progress=self.progress_update.emit,
+                    cancel_check=self.isInterruptionRequested,
                 )
         except Exception as exc:
-            res = {"ok": False, "error": str(exc)}
+            res = {"ok": False, "error": type(exc).__name__}
         self.finished_result.emit(res)
 
 
@@ -771,7 +484,7 @@ class WeComPasteDialog(QDialog):
         lay.setSpacing(10)
 
         hint = QLabel(
-            "无需管理员权限、Windows 与 macOS 通用：直接粘贴微信 / QQ / 企业微信群通知，或导入导出文本文件，本地 AI / 规则将自动提炼截止时间并生成对应来源待办。"
+            "无需管理员权限、Windows 与 macOS 通用：直接粘贴微信 / QQ / 企业微信群通知，或导入导出文本文件，使用已配置的引擎提炼。选择云端 AI 时会发送消息正文，本人清单只在本机拆分。"
         )
         hint.setWordWrap(True)
         hint.setObjectName("MutedLabel")
@@ -817,6 +530,8 @@ class WeComPasteDialog(QDialog):
         if initial_text:
             self._text_edit.setPlainText(initial_text)
         lay.addWidget(self._text_edit, 1)
+        self.self_list = QCheckBox("这是我写的清单，按条目在本机拆分")
+        lay.addWidget(self.self_list)
 
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
@@ -850,7 +565,7 @@ class WeComPasteDialog(QDialog):
             p = Path(picked)
             content = p.read_text(encoding="utf-8", errors="replace").strip()
             if content:
-                self._text_edit.setPlainText(content[:30000])
+                self._text_edit.setPlainText(content)
                 if not self._chat_input.text().strip() or self._chat_input.text().strip() in (
                     "企业微信消息",
                     "微信群通知",
@@ -858,8 +573,8 @@ class WeComPasteDialog(QDialog):
                     "手动导入",
                 ):
                     self._chat_input.setText(p.stem[:40])
-        except Exception:
-            pass
+        except (OSError, UnicodeError) as exc:
+            logging.warning("读取聊天文件失败 (%s)", type(exc).__name__)
 
     def source_platform(self) -> str:
         return str(self._platform_combo.currentData() or "wecom")
@@ -943,9 +658,15 @@ class LLMModelListWorkerThread(QThread):
         self.finished_result.emit(res)
 
 
-class TaskCardWidget(QFrame):
-    toggled = Signal(int, bool)
-    deleted = Signal(int)
+class TaskCardWidget(TaskCardBase):
+    handoff = Signal(str)
+    open_task = Signal(str)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.open_task.emit(self.task.task_uuid)
+        else:
+            super().keyPressEvent(event)
 
     def __init__(
         self,
@@ -961,7 +682,7 @@ class TaskCardWidget(QFrame):
         self._theme_id = str(theme_id or "obsidian").strip().lower()
         is_light = _is_light_theme(self._theme_id)
         s = max(0.82, min(1.45, float(scale)))
-        is_done = task.status == "done"
+        is_done = task.finished
         lt = evaluate_task_lead_time(task)
         is_adv = (not is_done) and bool(lt.get("is_in_advance_window"))
         is_exp = (not is_done) and bool(lt.get("is_expired"))
@@ -973,35 +694,16 @@ class TaskCardWidget(QFrame):
             self.setObjectName("TaskCardAdvance")
         else:
             self.setObjectName("TaskCard")
-        self.setMinimumWidth(0)
-        self.setMinimumHeight(max(80, round(82 * s)))
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        root, body = self._card_layout(task.id, is_done, compact, s, enabled=task.delivery_status != "pending")
 
-        root = QHBoxLayout(self)
-        root.setContentsMargins(
-            max(7, round(10 * s)),
-            max(6, round(9 * s)),
-            max(6, round(8 * s)),
-            max(6, round(9 * s)),
-        )
-        root.setSpacing(max(6, round(8 * s)))
-
-        chk = QCheckBox()
-        chk.setChecked(is_done)
-        chk.setCursor(Qt.CursorShape.PointingHandCursor)
-        ind_px = max(15, round(19 * s))
-        rad_px = max(4, round(6 * s))
-        chk.setStyleSheet(
-            f"QCheckBox::indicator {{ width: {ind_px}px; height: {ind_px}px; border-radius: {rad_px}px; }}"
-        )
-        chk.toggled.connect(lambda checked: self.toggled.emit(task.id, checked))
-        root.addWidget(chk, 0, Qt.AlignmentFlag.AlignTop)
-
-        body = QVBoxLayout()
-        body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(max(3, round(4 * s)))
-
-        title_lbl = QLabel(task.title)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        title_limit = 52 if compact else 96
+        title_lbl = QLabel(task.title if len(task.title) <= title_limit else task.title[:title_limit] + "…")
+        title_lbl.setTextFormat(Qt.TextFormat.PlainText)
+        title_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
+        title_lbl.setToolTip("任务详情 · 查看来源、材料和执行结果")
+        title_lbl.setAccessibleName(task.title)
+        title_lbl.mousePressEvent = lambda event: self.open_task.emit(task.task_uuid)
         title_lbl.setWordWrap(True)
         title_lbl.setMinimumWidth(0)
         title_lbl.setMinimumHeight(max(20, round(22 * s)))
@@ -1014,8 +716,33 @@ class TaskCardWidget(QFrame):
         title_lbl.setObjectName("TaskTitleDone" if is_done else "TaskTitle")
         body.addWidget(title_lbl)
 
-        if task.detail:
-            detail_lbl = QLabel(task.detail)
+        tags = []
+        category_label = getattr(task, "_category_label", "")
+        category_origin = (
+            "AI 建议 · " if getattr(task, "_category_is_suggestion", False) and category_label
+            else "AI · " if getattr(task, "category_source", "") == "ai" and category_label
+            else ("人工 · " if getattr(task, "category_source", "") == "human" and category_label else "")
+        )
+        if task.delivery_status == "pending":
+            tags.append("待交付")
+        if task.initiator and task.initiator!="自己":
+            tags.append("发起 · "+task.initiator)
+        if task.scheduled_date:
+            tags.append("今天计划" if task.scheduled_date==date.today().isoformat() else "计划 "+task.scheduled_date)
+        if task.starts_at:
+            tags.append("开始 "+task.starts_at)
+        if task.decision!="accepted":
+            tags.append("待确认" if task.decision=="candidate" else "已忽略")
+        if task.status not in ("todo","done"):
+            tags.append({"doing":"进行中","review":"待验收","cancelled":"已取消"}.get(task.status,task.status))
+        if task.defer_reason:
+            tags.append("暂缓 "+task.deferred_until)
+        if task.due_precision=="review":
+            tags.append("截止时间待核对")
+        inline_tags = self._theme_id == "tju" and not compact and bool(tags)
+        if not inline_tags and (tags or task.detail):
+            detail_lbl = QLabel("  ·  ".join(tags) or task.detail[:90])
+            detail_lbl.setTextFormat(Qt.TextFormat.PlainText)
             detail_lbl.setWordWrap(True)
             detail_lbl.setMinimumWidth(0)
             detail_lbl.setMinimumHeight(max(18, round(20 * s)))
@@ -1026,9 +753,9 @@ class TaskCardWidget(QFrame):
 
         time_prefix = "截止 "
         rose_fg, rose_bg = ("#be123c", "rgba(225,29,72,24)") if is_light else ("#fb7185", "rgba(244,63,94,44)")
-        amber_fg, amber_bg = ("#b45309", "rgba(217,119,6,28)") if is_light else ("#fcd34d", "rgba(245,158,11,48)")
+        amber_fg, amber_bg = ("#85420a", "rgba(217,119,6,28)") if is_light else ("#fcd34d", "rgba(245,158,11,48)")
         amber_soft_fg, amber_soft_bg = ("#92400e", "rgba(217,119,6,24)") if is_light else ("#fbbf24", "rgba(245,158,11,38)")
-        today_fg, today_bg = ("#047857", "rgba(5,150,105,26)") if is_light else ("#34d399", "rgba(16,185,129,48)")
+        today_fg, today_bg = ("#075d46", "rgba(5,150,105,26)") if is_light else ("#34d399", "rgba(16,185,129,48)")
 
         platform = normalize_source_platform(
             getattr(task, "source_platform", None),
@@ -1040,6 +767,13 @@ class TaskCardWidget(QFrame):
             platform, task.source_title, is_light=is_light, max_len=max(10, int((15 if compact else 20) / max(1.0, s)))
         )
 
+        if self._theme_id == "tju":
+            src_fg, src_bg, src_bd = "#235f94", "#e8f1fb", "#d5e5f5"
+            rose_fg, rose_bg = "#a93733", "#fff0ed"
+            today_fg, today_bg = "#014c83", "#e9f2fa"
+            if platform == "import":
+                src_badge_text = "导入 · " + self._clip(task.source_title or "本地材料", 16)
+
         if is_exp:
             orig_dl = lt.get("deadline_display") or task.deadline
             time_label = f"已截止 · {orig_dl}" if (not compact and orig_dl) else "已截止"
@@ -1050,13 +784,13 @@ class TaskCardWidget(QFrame):
             d_left = lt.get("days_left")
             if d_left == 0:
                 raw_badge = str(lt.get("advance_badge") or "今天截止").replace("🚨", "").replace("⏰", "").strip()
-                time_label = raw_badge or "今天截止"
+                time_label = (raw_badge or "今天截止") + (" · " + lt["deadline_time"] if lt.get("deadline_time") else "")
                 due_fg, due_bg = rose_fg, rose_bg
             elif compact:
                 time_label = f"预警·剩{d_left}天"
                 due_fg, due_bg = amber_fg, amber_bg
             else:
-                time_label = f"提前预警 · 剩 {d_left} 天（原截止 {orig_dl}）"
+                time_label = f"剩 {d_left} 天 · {orig_dl[5:] if orig_dl else task.deadline}"
                 due_fg, due_bg = amber_fg, amber_bg
             time_prefix = ""
         else:
@@ -1081,6 +815,9 @@ class TaskCardWidget(QFrame):
             meta_row.setSpacing(5)
             has_meta = False
             due_limit = max(8, int(13 / max(1.0, s)))
+            if task.pinned:
+                meta_row.addWidget(self._make_pill("置顶", amber_fg, amber_bg, scale=s))
+                has_meta = True
             if task.priority == "high":
                 meta_row.addWidget(self._make_pill("高优", rose_fg, rose_bg, scale=s))
                 has_meta = True
@@ -1114,6 +851,21 @@ class TaskCardWidget(QFrame):
             tags_row.setContentsMargins(0, 2, 0, 0)
             tags_row.setSpacing(6)
             tags_row.addWidget(self._source_badge_lbl)
+            if task.pinned:
+                tags_row.addWidget(self._make_pill("置顶", "#8a5410", "#fff1de", scale=s, border="#f0d2a8"))
+            if category_label:
+                tags_row.addWidget(
+                    self._make_pill(
+                        category_origin + category_label,
+                        "#235f94",
+                        "#e8f1fb",
+                        tooltip=category_label,
+                        scale=s,
+                        border="#d5e5f5",
+                    )
+                )
+            if getattr(task, "category_needs_review", 0):
+                tags_row.addWidget(self._make_pill("AI 待确认", "#8a5410", "#fff4df", scale=s, border="#f0d28a"))
             if task.priority == "high":
                 tags_row.addWidget(self._make_pill("高优", rose_fg, rose_bg, scale=s))
             if time_label:
@@ -1127,19 +879,28 @@ class TaskCardWidget(QFrame):
                         scale=s,
                     )
                 )
-            tags_row.addStretch(1)
+            if inline_tags:
+                metadata = QLabel("  ·  ".join(tags))
+                metadata.setObjectName("TaskDetail")
+                metadata.setTextFormat(Qt.TextFormat.PlainText)
+                metadata.setWordWrap(True)
+                metadata.setMinimumWidth(0)
+                metadata.setStyleSheet("font-size: 12px; background: transparent;")
+                tags_row.addWidget(metadata, 1)
+            else:
+                tags_row.addStretch(1)
             body.addLayout(tags_row)
 
         root.addLayout(body, 1)
 
-        del_btn = QPushButton("×")
-        del_btn.setProperty("danger", True)
-        del_sz = max(22, round(24 * s))
-        del_btn.setFixedSize(del_sz, del_sz)
-        del_btn.setToolTip("删除待办")
-        del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        del_btn.clicked.connect(lambda: self.deleted.emit(task.id))
-        root.addWidget(del_btn, 0, Qt.AlignmentFlag.AlignTop)
+        if task.decision=="accepted" and task.status!="cancelled" and not is_done:
+            action = QPushButton("交付" if task.delivery_status=="pending" else "交接")
+            action.setToolTip("核对材料、选择 Agent 或查看交付")
+            action.setCursor(Qt.CursorShape.PointingHandCursor)
+            action.setStyleSheet("padding:3px 6px; font-size:11px;")
+            action.clicked.connect(lambda: self.handoff.emit(task.task_uuid))
+            root.addWidget(action,0,Qt.AlignmentFlag.AlignVCenter)
+        self._delete_button(root, task.id, s, "忽略并归档，可在归档与恢复中找回")
 
     @classmethod
     def _format_source_badge(
@@ -1172,11 +933,13 @@ class TaskCardWidget(QFrame):
                     break
             label = f"企微 · {cls._clip(clean, max_len)}" if clean else "企微"
             fg, bg, bd = (
-                ("#2563eb", "#dbeafe", "rgba(37, 99, 235, 115)")
+                ("#1d49b6", "#dbeafe", "rgba(37, 99, 235, 115)")
                 if is_light
                 else ("#dbeafe", "rgba(37, 99, 235, 68)", "rgba(56, 189, 248, 125)")
             )
             return label, fg, bg, bd
+        if platform == "course":
+            return "课程 · " + cls._clip(raw,max_len), ("#92400e" if is_light else "#fcd34d"), "rgba(245,158,11,26)", "#b45309"
         if platform == "manual":
             fg, bg, bd = (
                 ("#475569", "rgba(100, 116, 139, 22)", "rgba(100, 116, 139, 75)")
@@ -1191,87 +954,33 @@ class TaskCardWidget(QFrame):
                 break
         label = f"微信 · {cls._clip(clean, max_len)}" if clean else "微信"
         fg, bg, bd = (
-            ("#047857", "rgba(16, 185, 129, 26)", "rgba(5, 150, 105, 85)")
+            ("#065d49", "rgba(16, 185, 129, 26)", "rgba(5, 150, 105, 85)")
             if is_light
             else ("#34d399", "rgba(16, 185, 129, 40)", "rgba(16, 185, 129, 95)")
         )
         return label, fg, bg, bd
 
-    @staticmethod
-    def _clip(text: str, max_len: int) -> str:
-        s = (text or "").strip()
-        return s if len(s) <= max_len else s[: max(1, max_len - 1)] + "…"
 
-    @staticmethod
-    def _make_pill(
-        text: str,
-        fg: str,
-        bg: str,
-        tooltip: str = "",
-        scale: float = 1.0,
-        border: str = "",
-    ) -> QLabel:
-        lbl = QLabel(text)
-        if tooltip and tooltip != text:
-            lbl.setToolTip(tooltip)
-        fs = max(9, round(10.5 * scale))
-        pv = max(2, round(2.5 * scale))
-        ph = max(6, round(8 * scale))
-        bd_css = f"border: 1px solid {border};" if border else ""
-        lbl.setMinimumHeight(max(22, round(24 * scale)))
-        lbl.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
-        lbl.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-        lbl.setStyleSheet(
-            f"color: {fg}; background-color: {bg}; {bd_css} border-radius: 6px; padding: {pv}px {ph}px; font-size: {fs}px; font-weight: 600;"
-        )
-        lbl.adjustSize()
-        return lbl
-
-
-class FloatingPillWidget(QWidget):
+class FloatingPillWidget(FloatingPillBase):
     """Draggable compact floating pill docked at screen edge."""
 
-    clicked_expand = Signal()
-
     def __init__(self, parent: QWidget | None = None, *, app_mode: str = "hybrid"):
-        super().__init__(parent)
-        self._app_mode = _normalize_app_mode(app_mode)
-        self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool
-        )
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        pill_w = 224 if self._app_mode == "hybrid" else (184 if self._app_mode == "wecom" else 172)
-        self.setFixedSize(pill_w, 46)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._drag_start: QPoint | None = None
-        self._moved = False
-        self._todo_count = 0
-        self._theme_id = _default_theme_for_app_mode(self._app_mode)
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(6, 4, 6, 4)
-
-        self._shell = QFrame()
-        inner = QHBoxLayout(self._shell)
-        inner.setContentsMargins(14, 0, 12, 0)
-        inner.setSpacing(8)
-        default_lbl = (
-            "● 微信+QQ+企微 · 0"
-            if self._app_mode == "hybrid"
-            else ("● 企微待办 · 0" if self._app_mode == "wecom" else "● 微信待办 · 0")
-        )
-        self._label = QLabel(default_lbl)
+        mode = _normalize_app_mode(app_mode)
+        width = 224 if mode == "hybrid" else (184 if mode == "wecom" else 172)
+        super().__init__(parent, width, "")
+        self._app_mode = mode
         self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        inner.addWidget(self._label)
-        layout.addWidget(self._shell)
-        self.set_theme(self._theme_id)
+        self.set_theme(_default_theme_for_app_mode(mode))
 
     def set_theme(self, theme_id: str) -> None:
         tid = _normalize_theme_id(theme_id, default=_default_theme_for_app_mode(self._app_mode))
         self._theme_id = tid
         pill_styles = {
+            "tju": (
+                "qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #012e57,stop:1 #014c83)",
+                "#ceb17b",
+                "#ffffff",
+            ),
             "obsidian": (
                 "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #07c160, stop:0.65 #10b981, stop:1 #06b6d4)",
                 "rgba(255,255,255,85)",
@@ -1303,13 +1012,9 @@ class FloatingPillWidget(QWidget):
                 "#ffffff",
             ),
         }
-        bg, border, fg = pill_styles.get(tid, pill_styles["obsidian"])
-        self._shell.setStyleSheet(
-            f"QFrame {{ background: {bg}; border: 1.5px solid {border}; border-radius: 19px; }}"
-        )
-        self._label.setStyleSheet(
-            f"color: {fg}; font-size: 12.5px; font-weight: 700; background: transparent; border: none;"
-        )
+        self._style_pill(*pill_styles.get(tid, pill_styles["obsidian"]))
+
+        self.set_todo_count(getattr(self, "_todo_count", 0))
 
     def set_todo_count(self, count: int) -> None:
         self._todo_count = max(0, int(count))
@@ -1324,46 +1029,216 @@ class FloatingPillWidget(QWidget):
         else:
             self._label.setText(f"● 微信待办 · {self._todo_count}" if self._todo_count > 0 else "✓ 待办已清空")
 
-    def mousePressEvent(self, event: Any) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._drag_start = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
-            self._moved = False
 
-    def mouseMoveEvent(self, event: Any) -> None:
-        if self._drag_start is not None and (event.buttons() & Qt.MouseButton.LeftButton):
-            target = event.globalPosition().toPoint() - self._drag_start
-            screen = self.screen() or QApplication.primaryScreen()
-            if screen is not None:
-                geo = screen.availableGeometry()
-                pad = 24
-                max_x = max(geo.left() + pad, geo.right() - self.width() - pad)
-                max_y = max(geo.top() + pad, geo.bottom() - self.height() - pad)
-                target = QPoint(
-                    max(geo.left() + pad, min(target.x(), max_x)),
-                    max(geo.top() + pad, min(target.y(), max_y)),
-                )
-            if (target - self.pos()).manhattanLength() > 4:
-                self._moved = True
-            self.move(target)
+class PasteThread(QThread):
+    def __init__(self, owner, dialog):
+        super().__init__(owner)
+        self.store = owner.store
+        self.path = owner._get_worker_config_path()
+        self.text, self.platform = dialog.raw_text(), dialog.source_platform()
+        self.name, self.listed = dialog.chat_name(), dialog.self_list.isChecked()
+        self.result = {}
 
-    def mouseReleaseEvent(self, event: Any) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            was_moved = self._moved
-            self._drag_start = None
-            self._moved = False
-            if not was_moved:
-                self.clicked_expand.emit()
+    def run(self):
+        try:
+            if self.listed:
+                from .extraction import import_list
+                added = import_list(self.store, self.text, self.platform, self.name)
+                self.result = dict(added_count=len(added), summary=f"内置规则 · 本人清单新增 {len(added)} 项。")
+            else:
+                self.result = ingest_wecom_text(self.text, store=self.store, chat_name=self.name,
+                                                source_platform=self.platform,
+                                                worker_cfg=load_or_create_worker_config(self.path))
+        except Exception as exc:
+            self.result = dict(summary=f"提炼失败，请检查配置和输入（{type(exc).__name__}）")
 
 
-class FloatingMiniWidget(QWidget):
+class _TaskActions:
+    def _get_worker_config_path(self):
+        return getattr(self, "worker_path", WORKER_CONFIG_PATH)
+
+    def _build_platform_buttons(self, layout):
+        self._platform_btns = {}
+        for key, label in PLATFORM_FILTER_OPTIONS:
+            button = QPushButton(f"{label} (0)")
+            button.setProperty("platChip", True)
+            button.setProperty("platform", key)
+            button.setProperty("active", key == self._platform_filter)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda _=False, k=key: self._set_platform_filter(k))
+            self._platform_btns[key] = button
+            layout.addWidget(button)
+        layout.addStretch(1)
+
+    def _set_platform_filter(self, platform: str) -> None:
+        key = str(platform or "all").strip().lower()
+        self._platform_filter = key if key in self._platform_btns else "all"
+        select_button(self._platform_btns.items(), self._platform_filter)
+        self.refresh_view()
+
+    def _load_task_categories(self):
+        from . import task_categories
+
+        try:
+            with self.store._connect() as db:
+                return task_categories.list_categories(db)
+        except Exception:
+            return []
+
+    def _attach_category_labels(self, tasks):
+        categories = self._load_task_categories()
+        by_id = {row["category_id"]: row for row in categories}
+        for task in tasks:
+            cat = by_id.get(getattr(task, "category_id", ""))
+            if not cat:
+                suggestion = ""
+                suggested = by_id.get(getattr(task, "category_suggestion_id", ""))
+                if suggested:
+                    parent = by_id.get(suggested.get("parent_id") or "")
+                    suggestion = (parent["name"] + " / " if parent else "") + suggested["name"]
+                elif getattr(task, "category_suggestion_parent", ""):
+                    suggestion = " / ".join(
+                        name for name in (task.category_suggestion_parent, task.category_suggestion_child) if name
+                    )
+                task._category_label = suggestion
+                task._category_color = ""
+                task._category_parent_id = ""
+                task._category_is_suggestion = bool(suggestion)
+                continue
+            parent = by_id.get(cat.get("parent_id") or "")
+            task._category_label = (parent["name"] + " / " if parent else "") + cat["name"]
+            task._category_color = cat.get("color", "")
+            task._category_parent_id = cat.get("parent_id") or ""
+            task._category_is_suggestion = False
+        return categories
+
+    def _refresh_category_filter(self, categories):
+        combo = getattr(self, "_category_filter", None)
+        if combo is None:
+            return
+        current = combo.currentData() or ""
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("全部分类", "")
+        combo.addItem("未分类", "__none__")
+        roots = [row for row in categories if not row.get("parent_id")]
+        for root in roots:
+            combo.addItem(root["name"], root["category_id"])
+            for child in categories:
+                if child.get("parent_id") == root["category_id"]:
+                    combo.addItem("　└ " + child["name"], child["category_id"])
+        index = combo.findData(current)
+        combo.setCurrentIndex(index if index >= 0 else 0)
+        combo.blockSignals(False)
+
+    def _visible_tasks(self, all_tasks):
+        categories = self._attach_category_labels(all_tasks)
+        self._refresh_category_filter(categories)
+        if self._filter == "today":
+            status_bucket = [t for t in all_tasks if today(t)]
+        elif self._filter == "inbox":
+            status_bucket = [t for t in all_tasks if t.status != "done"
+                             and (t.decision == "candidate" or t.due_precision == "review")]
+        elif self._filter == "archive":
+            status_bucket = [t for t in self.store.list_tasks(include_archived=True)
+                             if t.decision == "ignored" or t.status == "cancelled" or t.finished]
+        elif self._filter == "todo":
+            status_bucket = [t for t in all_tasks if not t.finished]
+        elif self._filter == "high":
+            status_bucket = [t for t in all_tasks if not t.finished and t.priority == "high"]
+        elif self._filter == "done":
+            status_bucket = [t for t in all_tasks if t.finished]
+        else:
+            status_bucket = all_tasks
+
+        plat_counts = {"all": len(status_bucket), "wechat": 0, "qq": 0, "wecom": 0, "manual": 0, "course": 0}
+        for t in status_bucket:
+            plat = normalize_source_platform(
+                getattr(t, "source_platform", None),
+                source_bundle_id=t.source_bundle_id,
+                source_title=t.source_title,
+            )
+            if plat in plat_counts:
+                plat_counts[plat] += 1
+        for pkey, plabel in PLATFORM_FILTER_OPTIONS:
+            self._platform_btns[pkey].setText(f"{plabel} ({plat_counts.get(pkey, 0)})")
+
+        visible = [t for t in status_bucket if self._platform_filter in ("all", t.source_platform)]
+        combo = getattr(self, "_category_filter", None)
+        key = combo.currentData() if combo is not None else ""
+        if key == "__none__":
+            return [t for t in visible if not getattr(t, "category_id", "")]
+        if key:
+            ids = {key} | {
+                row["category_id"] for row in categories if row.get("parent_id") == key
+            }
+            return [t for t in visible if getattr(t, "category_id", "") in ids]
+        return visible
+
+    def _open_wecom_paste_dialog(self) -> None:
+        if getattr(self, "_paste_thread", None) is not None:
+            return
+        cb = QApplication.clipboard()
+        clip_txt = cb.text().strip() if cb is not None else ""
+        default_plat = "wecom" if self._app_mode == "wecom" else "wechat"
+        dlg = WeComPasteDialog(
+            self,
+            initial_text=clip_txt if len(clip_txt) <= 4000 else "",
+            default_platform=default_plat,
+        )
+        dlg.setStyleSheet(build_theme_qss(self._theme_id))
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.raw_text():
+            job = self._paste_thread = PasteThread(self, dlg)
+            job.finished.connect(self._paste_finished, Qt.ConnectionType.QueuedConnection)
+            QApplication.instance().aboutToQuit.connect(job.wait)
+            self._paste_feedback("正在提炼消息…")
+            job.start()
+
+    def _paste_feedback(self, text):
+        if hasattr(self, "_banner"):
+            self._banner.setText(text)
+        else:
+            self._sync_stamp.setText(text)
+            self._wecom_status_lbl.setText(text)
+
+    def _paste_finished(self):
+        job, self._paste_thread = self._paste_thread, None
+        if job is None:
+            return
+        app = QApplication.instance()
+        if app is not None:
+            try:
+                app.aboutToQuit.disconnect(job.wait)
+            except (RuntimeError, TypeError):
+                pass
+        job.deleteLater()
+        if job.result.get("added_count"):
+            self.data_changed.emit()
+        self._paste_feedback(job.result.get("summary") or "消息提炼已完成")
+
+    def _clear_done(self) -> None:
+        self.store.clear_completed_tasks()
+        self.data_changed.emit()
+
+    def _on_toggle(self, task_id: int, done: bool) -> None:
+        self.store.toggle_task(task_id, done)
+        self.data_changed.emit()
+
+    def _on_delete(self, task_id: int) -> None:
+        self.store.delete_task(task_id)
+        self.data_changed.emit()
+
+
+class FloatingMiniWidget(FloatingWidgetBase, _TaskActions):
     """Frameless translucent always-on-top desktop to-do widget with 8-way resize & zoom."""
 
     DEFAULT_SIZE = (500, 740)
     MIN_SIZE = (430, 440)
-    RESIZE_MARGIN = 14
-    ZOOM_MIN = 0.85
-    ZOOM_MAX = 1.40
-    ZOOM_STEP = 0.10
+    FOCUS_MIN_SIZE = (360, 94)
+    FOCUS_COLLAPSED_SIZE = (420, 102)
+    FOCUS_DRAWER_HEIGHT = 148
+    FOCUS_EDITOR_HEIGHT = 248
+    FOCUS_ROUTINE_HEIGHT = 286
     SIZE_PRESETS = ((440, 640, "精巧"), (520, 740, "舒适"), (680, 860, "大窗"))
 
     switch_to_main = Signal()
@@ -1391,240 +1266,126 @@ class FloatingMiniWidget(QWidget):
             self._state_path = WIDGET_UI_STATE_PATH
 
         saved = load_widget_ui_state(self._state_path)
+        self.focus_mode = saved.get("mode", "focus") == "focus"
         default_theme = _default_theme_for_app_mode(self._app_mode)
         self._theme_id: str = _normalize_theme_id(saved.get("theme"), default=default_theme)
-        self._zoom: float = max(
-            self.ZOOM_MIN,
-            min(self.ZOOM_MAX, round(float(saved.get("zoom") or 1.0), 2)),
-        )
-        init_w = max(self.MIN_SIZE[0], int(saved.get("width") or self.DEFAULT_SIZE[0]))
-        init_h = max(self.MIN_SIZE[1], int(saved.get("height") or self.DEFAULT_SIZE[1]))
-        self._saved_pos: tuple[int, int] | None = (
-            (int(saved["x"]), int(saved["y"]))
-            if saved.get("x") is not None and saved.get("y") is not None
-            else None
-        )
-
-        self._pinned = True
-        self._filter = "todo"
         self._platform_filter = "all"
-        self._add_high = False
-        self._drag_offset: QPoint | None = None
-        self._resize_edges: str = ""
-        self._resize_start_global: QPoint | None = None
-        self._resize_start_geo: QRect | None = None
+        title = {"hybrid": "微信 + QQ + 企微 待办", "wecom": "企业微信实时待办"}.get(self._app_mode, "微信实时待办")
+        self._build_widget(saved, title, make_app_icon(), ProgressRingWidget(36, theme_id=self._theme_id),
+                           (("todo", "待办"), ("high", "高优"), ("all", "全部"), ("done", "已完成")))
+        self.focus_panel = FocusPanel(store)
+        self.focus_panel.apply_palette(self.palette_for(self._theme_id))
+        self._shell.layout().addWidget(self.focus_panel, 1)
+        panel = self.focus_panel
+        panel.changed.connect(self.data_changed.emit)
+        panel.layout_changed.connect(self._fit_focus)
+        panel.list_btn.clicked.connect(self.toggle_focus)
+        panel.main_btn.clicked.connect(self.switch_to_main.emit)
+        panel.pill_btn.clicked.connect(self.collapse_to_pill.emit)
+        panel.hide_btn.clicked.connect(self.hide)
+        self._list_size = self.width(), self.height()
+        width = saved.get("focus_width")
+        self._focus_width = self.FOCUS_COLLAPSED_SIZE[0]
+        if type(width) is int and self.FOCUS_MIN_SIZE[0] <= width <= self.maximumWidth():
+            self._focus_width = width
+        self._add_input.setPlaceholderText("明晚8点 交作业 /25m 校对 /检查格式")
+        self._apply_mode()
+        self._apply_zoom_styles()
+        self.focus_panel.refresh()
 
-        win_title = (
-            "微信 + QQ + 企微 待办 · 桌面小浮窗"
-            if self._app_mode == "hybrid"
-            else ("企业微信实时待办 · 桌面小浮窗" if self._app_mode == "wecom" else "微信实时待办 · 桌面小浮窗")
-        )
-        self.setWindowTitle(win_title)
-        self.setWindowIcon(make_app_icon())
-        self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-        )
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setMouseTracking(True)
-        self.setMinimumSize(*self.MIN_SIZE)
-        self.resize(init_w, init_h)
+    def _remember_size(self):
+        if self.focus_mode:
+            self._focus_width = self.width()
+        else:
+            self._list_size = self.width(), self.height()
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(10, 10, 10, 10)
+    def _fit_focus(self):
+        if not self.focus_mode:
+            return
+        panel = self.focus_panel
+        height = (self.FOCUS_ROUTINE_HEIGHT if not panel.routine_box.isHidden() else
+                  self.FOCUS_EDITOR_HEIGHT if not panel.editor.isHidden() else
+                  self.FOCUS_DRAWER_HEIGHT if not panel.drawer.isHidden() else self.FOCUS_COLLAPSED_SIZE[1])
+        self.resize(self.width(), height)
+        if self.isVisible() and self.screen():
+            self.ensure_inside_screen(self.screen().availableGeometry(), margin=12)
 
-        self._shell = QFrame()
-        self._shell.setObjectName("FloatingShell")
-        self._shell.setMouseTracking(True)
-        shadow = QGraphicsDropShadowEffect(self._shell)
-        shadow.setBlurRadius(26)
-        shadow.setOffset(0, 8)
-        shadow.setColor(QColor(0, 0, 0, 150))
-        self._shell.setGraphicsEffect(shadow)
-        outer.addWidget(self._shell)
+    def _apply_mode(self):
+        self._mode_btn.setText("专注")
+        self._header.setVisible(not self.focus_mode)
+        self._checklist.setVisible(not self.focus_mode)
+        self.focus_panel.setVisible(self.focus_mode)
+        if self.focus_mode:
+            self.setMinimumSize(*self.FOCUS_MIN_SIZE)
+            self.resize(self._focus_width, self.FOCUS_COLLAPSED_SIZE[1])
+            self._fit_focus()
+        else:
+            self.setMinimumSize(*self.MIN_SIZE)
+            self.resize(*self._list_size)
 
-        shell_lay = QVBoxLayout(self._shell)
-        shell_lay.setContentsMargins(0, 0, 0, 0)
-        shell_lay.setSpacing(0)
+    def toggle_focus(self):
+        self._remember_size()
+        self.focus_mode = not self.focus_mode
+        self._apply_mode()
+        if self.isVisible() and self.screen():
+            self.ensure_inside_screen(self.screen().availableGeometry(), margin=12)
+        self.refresh_view()
+        self._save_ui_state()
 
-        # Draggable Header
-        self._header = QFrame()
-        self._header.setObjectName("FloatingHeader")
-        self._header.setMouseTracking(True)
-        self._header.setCursor(Qt.CursorShape.OpenHandCursor)
-        hl = QHBoxLayout(self._header)
-        hl.setContentsMargins(12, 10, 10, 10)
-        hl.setSpacing(6)
+    def focus_task(self, tid):
+        self.focus_panel.selected = tid
+        if not self.focus_mode:
+            self.toggle_focus()
+        else:
+            self.focus_panel.refresh()
 
-        self._ring = ProgressRingWidget(36, theme_id=self._theme_id)
-        hl.addWidget(self._ring)
+    def restore_saved_position(self, available_geo):
+        if self._saved_pos:
+            center = QRect(*self._saved_pos, self.width(), self.height()).center()
+            screen = QApplication.screenAt(center)
+            if screen:
+                available_geo = screen.availableGeometry()
+        super().restore_saved_position(available_geo)
 
-        title_col = QVBoxLayout()
-        title_col.setSpacing(1)
-        self._title_lbl = QLabel(
-            "微信 + QQ + 企微 待办"
-            if self._app_mode == "hybrid"
-            else ("企业微信实时待办" if self._app_mode == "wecom" else "微信实时待办")
-        )
-        self._title_lbl.setObjectName("BrandTitle")
-        self._sub_lbl = QLabel("0/0 已完成")
-        self._sub_lbl.setObjectName("BrandSub")
-        title_col.addWidget(self._title_lbl)
-        title_col.addWidget(self._sub_lbl)
-        hl.addLayout(title_col, 1)
+    palette_for = staticmethod(_get_theme_palette)
 
-        self._size_preset_btn = QPushButton("↔")
-        self._size_preset_btn.setProperty("iconBtn", True)
-        self._size_preset_btn.setToolTip("一键切换浮窗尺寸（精巧 / 舒适 / 大窗），也可直接拖拽四边或四角自由缩放")
-        self._size_preset_btn.clicked.connect(self.cycle_size_preset)
-        hl.addWidget(self._size_preset_btn)
+    def ensure_inside_screen(self, available_geo: QRect, *, margin: int = 36) -> None:
+        self._keep_inside(available_geo, margin)
 
-        self._pin_btn = QPushButton("钉")
-        self._pin_btn.setProperty("iconBtn", True)
-        self._pin_btn.setToolTip("置顶开/关（当前已置顶）")
-        self._pin_btn.clicked.connect(self._toggle_pin)
-        hl.addWidget(self._pin_btn)
-
-        open_main_btn = QPushButton("主")
-        open_main_btn.setProperty("iconBtn", True)
-        open_main_btn.setToolTip("切换到完整桌面软件")
-        open_main_btn.clicked.connect(self.switch_to_main.emit)
-        hl.addWidget(open_main_btn)
-
-        pill_btn = QPushButton("—")
-        pill_btn.setProperty("iconBtn", True)
-        pill_btn.setToolTip("缩成桌面悬浮球")
-        pill_btn.clicked.connect(self.collapse_to_pill.emit)
-        hl.addWidget(pill_btn)
-
-        close_btn = QPushButton("×")
-        close_btn.setProperty("iconBtn", True)
-        close_btn.setToolTip("隐藏到系统托盘")
-        close_btn.clicked.connect(self.hide)
-        hl.addWidget(close_btn)
-        shell_lay.addWidget(self._header)
-
-        # Status Banner
-        self._banner = QLabel("● 正在读取待办清单...")
-        self._banner.setObjectName("StatusBanner")
-        self._banner.setWordWrap(True)
-        shell_lay.addWidget(self._banner)
-
-        # Quick-add bar
-        add_wrap = QWidget()
-        add_lay = QHBoxLayout(add_wrap)
-        add_lay.setContentsMargins(12, 10, 12, 6)
-        add_lay.setSpacing(6)
-
-        self._add_input = QLineEdit()
-        self._add_input.setPlaceholderText("快速记一条待办，回车确认...")
-        self._add_input.returnPressed.connect(self._add_task)
-        add_lay.addWidget(self._add_input, 1)
-
-        self._prio_btn = QPushButton("高优")
-        self._prio_btn.setProperty("iconBtn", True)
-        self._prio_btn.setToolTip("标记为高优待办")
-        self._prio_btn.clicked.connect(self._toggle_add_high)
-        add_lay.addWidget(self._prio_btn)
-
-        self._add_btn = QPushButton("添加")
-        self._add_btn.setProperty("primary", True)
-        self._add_btn.clicked.connect(self._add_task)
-        add_lay.addWidget(self._add_btn)
-        shell_lay.addWidget(add_wrap)
-
-        # Filter pills + Zoom controls
-        filter_wrap = QWidget()
-        fl = QHBoxLayout(filter_wrap)
-        fl.setContentsMargins(12, 2, 12, 6)
-        fl.setSpacing(5)
-        self._filter_btns: dict[str, QPushButton] = {}
-        for key, label in (("todo", "待办"), ("high", "高优"), ("all", "全部"), ("done", "已完成")):
-            b = QPushButton(label)
-            b.setProperty("chip", True)
-            b.setProperty("active", key == self._filter)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.clicked.connect(lambda _=False, k=key: self._set_filter(k))
-            self._filter_btns[key] = b
-            fl.addWidget(b)
-        fl.addStretch(1)
-
-        zoom_pill_qss = (
-            "QPushButton { padding: 2px 6px; border-radius: 7px; font-size: 11px; font-weight: 700; "
-            "background-color: rgba(30,41,59,155); border: 1px solid rgba(148,163,184,38); color: #cbd5e1; }"
-            "QPushButton:hover { border-color: rgba(7,193,96,150); color: #ffffff; background-color: rgba(51,65,85,210); }"
-        )
-        self._zoom_out_btn = QPushButton("−")
-        self._zoom_out_btn.setToolTip("缩小字体与卡片 (Ctrl + - 或 Ctrl + 滚轮向下)")
-        self._zoom_out_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._zoom_out_btn.setStyleSheet(zoom_pill_qss)
-        self._zoom_out_btn.clicked.connect(lambda: self.step_zoom(-1))
-        fl.addWidget(self._zoom_out_btn)
-
-        self._zoom_lbl = QPushButton("100%")
-        self._zoom_lbl.setToolTip("当前缩放比例（点击重置为 100%，Ctrl + 0）")
-        self._zoom_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._zoom_lbl.setStyleSheet(zoom_pill_qss)
-        self._zoom_lbl.clicked.connect(lambda: self.set_zoom(1.0))
-        fl.addWidget(self._zoom_lbl)
-
-        self._zoom_in_btn = QPushButton("+")
-        self._zoom_in_btn.setToolTip("放大字体与卡片 (Ctrl + + 或 Ctrl + 滚轮向上)")
-        self._zoom_in_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._zoom_in_btn.setStyleSheet(zoom_pill_qss)
-        self._zoom_in_btn.clicked.connect(lambda: self.step_zoom(1))
-        fl.addWidget(self._zoom_in_btn)
-
-        shell_lay.addWidget(filter_wrap)
-
-        # Source Platform filter pills (`全部 (N)` | `微信 (N)` | `QQ (N)` | `企微 (N)` | `手动 (N)`)
+    def _add_platform_bar(self, shell_lay):
         plat_wrap = QWidget()
         plat_wrap.setObjectName("PlatformBar")
         pl = QHBoxLayout(plat_wrap)
         pl.setContentsMargins(10, 0, 10, 6)
         pl.setSpacing(4)
-        self._platform_btns: dict[str, QPushButton] = {}
-        for pkey, plabel in PLATFORM_FILTER_OPTIONS:
-            pb = QPushButton(f"{plabel} (0)")
-            pb.setProperty("platChip", True)
-            pb.setProperty("platform", pkey)
-            pb.setProperty("active", pkey == self._platform_filter)
-            pb.setCursor(Qt.CursorShape.PointingHandCursor)
-            pb.clicked.connect(lambda _=False, pk=pkey: self._set_platform_filter(pk))
-            self._platform_btns[pkey] = pb
-            pl.addWidget(pb)
-        pl.addStretch(1)
+        self._build_platform_buttons(pl)
         shell_lay.addWidget(plat_wrap)
 
-        # Scrollable tasks
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._scroll = scroll
-        self._list_host = QWidget()
-        self._list_host.setMinimumWidth(0)
-        self._list_host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-        self._list_host.setStyleSheet("background: transparent;")
-        self._list_lay = QVBoxLayout(self._list_host)
-        self._list_lay.setContentsMargins(10, 4, 10, 12)
-        self._list_lay.setSpacing(8)
-        self._list_lay.addStretch(1)
-        scroll.setWidget(self._list_host)
-        shell_lay.addWidget(scroll, 1)
+        # Keep the category filter and AI category manager reachable from the
+        # floating window too, not just the main desktop window.
+        cat_wrap = QWidget()
+        cat_wrap.setObjectName("CategoryBar")
+        cl = QHBoxLayout(cat_wrap)
+        cl.setContentsMargins(10, 0, 10, 6)
+        cl.setSpacing(6)
+        cat_lbl = QLabel("分类")
+        cat_lbl.setObjectName("MutedLabel")
+        cat_lbl.setStyleSheet("font-size: 12px; font-weight: 700;")
+        cl.addWidget(cat_lbl)
+        self._category_filter = QComboBox()
+        self._category_filter.setMinimumWidth(120)
+        self._category_filter.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._category_filter.addItem("全部分类", "")
+        self._category_filter.currentIndexChanged.connect(lambda _=False: self.refresh_view())
+        cl.addWidget(self._category_filter, 1)
+        self._category_manage_btn = QPushButton("分类管理")
+        self._category_manage_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._category_manage_btn.setToolTip("管理分类，查看并采用 AI 生成的分类建议")
+        self._category_manage_btn.clicked.connect(lambda: show_category_manager(self))
+        cl.addWidget(self._category_manage_btn)
+        shell_lay.addWidget(cat_wrap)
 
-        # Bottom action footer + bottom-right resize grip
-        foot = QFrame()
-        self._foot = foot
-        foot.setMouseTracking(True)
-        foot.setStyleSheet(
-            "QFrame { border-top: 1px solid rgba(148,163,184,32); background-color: rgba(7,11,20,160); "
-            "border-bottom-left-radius: 17px; border-bottom-right-radius: 17px; } "
-            "QPushButton { padding: 5px 8px; font-size: 11.5px; }"
-        )
-        foot_lay = QHBoxLayout(foot)
-        foot_lay.setContentsMargins(10, 9, 6, 9)
-        foot_lay.setSpacing(6)
-
+    def _add_scan_buttons(self, foot_lay):
         sync_idle_txt = (
             "三端同步"
             if self._app_mode == "hybrid"
@@ -1649,160 +1410,24 @@ class FloatingMiniWidget(QWidget):
         self._rescan_btn.clicked.connect(self.request_rescan.emit)
         foot_lay.addWidget(self._rescan_btn)
 
-        self._wecom_paste_btn = QPushButton("企微粘贴")
-        self._wecom_paste_btn.setToolTip("粘贴复制的企业微信群通知或聊天记录，一键提纯为「企微」待办（零管理员权限）")
+        self._wecom_paste_btn = QPushButton("粘贴消息提炼")
+        self._wecom_paste_btn.setToolTip("粘贴微信、QQ、企微通知或本人清单，提炼待办")
         self._wecom_paste_btn.clicked.connect(self._open_wecom_paste_dialog)
         foot_lay.addWidget(self._wecom_paste_btn)
-
-        foot_lay.addStretch(1)
-
-        clear_btn = QPushButton("清完成")
-        clear_btn.setToolTip("清理已完成待办")
-        clear_btn.clicked.connect(self._clear_done)
-        foot_lay.addWidget(clear_btn)
-
-        self._resize_grip = QLabel("⋱")
-        self._resize_grip.setToolTip("按住拖拽自由放大/缩小浮窗")
-        self._resize_grip.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._resize_grip.setFixedSize(18, 22)
-        self._resize_grip.setCursor(Qt.CursorShape.SizeFDiagCursor)
-        self._resize_grip.setStyleSheet(
-            "color: #64748b; font-size: 14px; font-weight: 700; background: transparent; border: none;"
-        )
-        self._resize_grip.setMouseTracking(True)
-        foot_lay.addWidget(self._resize_grip)
-
-        shell_lay.addWidget(foot)
-        for w_target in (self._shell, self._header, self._foot, self._resize_grip):
-            w_target.installEventFilter(self)
-        self._apply_zoom_styles()
-
-    def has_saved_position(self) -> bool:
-        return self._saved_pos is not None
-
-    def ensure_inside_screen(self, available_geo: QRect, *, margin: int = 36) -> None:
-        """Keep widget comfortably inside screen bounds so it is never trapped in a corner."""
-        safe_m = max(12, min(margin, available_geo.width() // 10, available_geo.height() // 10))
-        max_w = max(self.MIN_SIZE[0], available_geo.width() - safe_m * 2)
-        max_h = max(self.MIN_SIZE[1], available_geo.height() - safe_m * 2)
-        if self.width() > max_w or self.height() > max_h:
-            self.resize(min(self.width(), max_w), min(self.height(), max_h))
-        min_x = available_geo.left() + safe_m
-        min_y = available_geo.top() + safe_m
-        max_x = max(min_x, available_geo.right() - self.width() - safe_m)
-        max_y = max(min_y, available_geo.bottom() - self.height() - safe_m)
-        self.move(
-            max(min_x, min(self.x(), max_x)),
-            max(min_y, min(self.y(), max_y)),
-        )
-
-    def restore_saved_position(self, available_geo: QRect) -> None:
-        if self._saved_pos is None:
-            return
-        sx, sy = self._saved_pos
-        self.move(sx, sy)
-        self.ensure_inside_screen(available_geo, margin=36)
-
-    def _save_ui_state(self) -> None:
-        state = load_widget_ui_state(self._state_path)
-        state.update(
-            {
-                "width": int(self.width()),
-                "height": int(self.height()),
-                "x": int(self.x()),
-                "y": int(self.y()),
-                "zoom": round(self._zoom, 2),
-                "theme": self._theme_id,
-            }
-        )
-        save_widget_ui_state(state, self._state_path)
 
     def set_theme(self, theme_id: str) -> None:
         tid = _normalize_theme_id(theme_id, default=_default_theme_for_app_mode(self._app_mode))
         self._theme_id = tid
         self._ring.set_theme(tid)
+        self.setWindowIcon(make_app_icon(campus=tid == "tju"))
+        self._wordmark.setVisible(tid == "tju")
+        self.focus_panel.apply_palette(self.palette_for(tid))
+        self._title_lbl.setVisible(tid != "tju")
+        self._ring.setVisible(tid != "tju")
         qss = build_theme_qss(tid)
         if self.styleSheet() != qss:
             self.setStyleSheet(qss)
         self._apply_zoom_styles()
-        self.refresh_view()
-
-    def get_zoom(self) -> float:
-        return self._zoom
-
-    def step_zoom(self, delta_steps: int) -> None:
-        self.set_zoom(self._zoom + delta_steps * self.ZOOM_STEP)
-
-    def set_zoom(self, zoom: float) -> None:
-        clamped = max(self.ZOOM_MIN, min(self.ZOOM_MAX, round(float(zoom), 2)))
-        if abs(clamped - self._zoom) < 0.005:
-            self._zoom_lbl.setText(f"{int(round(self._zoom * 100))}%")
-            return
-        self._zoom = clamped
-        self._apply_zoom_styles()
-        self._save_ui_state()
-        self.refresh_view()
-
-    def _apply_zoom_styles(self) -> None:
-        s = self._zoom
-        pal = _get_theme_palette(self._theme_id)
-        is_light = _is_light_theme(self._theme_id)
-        self._ring.set_diameter(round(36 * s))
-        self._ring.set_theme(self._theme_id)
-        self._title_lbl.setStyleSheet(
-            f"font-size: {max(12, round(14.5 * s))}px; font-weight: 800; color: {pal['title']}; background: transparent;"
-        )
-        self._sub_lbl.setStyleSheet(
-            f"font-size: {max(10, round(11.5 * s))}px; color: {pal['accent_text']}; font-weight: 600; background: transparent;"
-        )
-        self._banner.setStyleSheet(
-            f"background-color: {pal['banner_bg']}; border-bottom: 1px solid {pal['card_border']}; "
-            f"color: {pal['muted']}; font-size: {max(10, round(11.5 * s))}px; padding: {max(4, round(6 * s))}px 12px;"
-        )
-        zoom_pill_qss = (
-            f"QPushButton {{ padding: 2px 6px; border-radius: 7px; font-size: 11px; font-weight: 700; "
-            f"background-color: {pal['icon_bg']}; border: 1px solid {pal['card_border']}; color: {pal['btn_text']}; }}"
-            f"QPushButton:hover {{ border-color: {pal['accent_border']}; color: {pal['title']}; background-color: {pal['icon_hover']}; }}"
-        )
-        for zb in (self._zoom_out_btn, self._zoom_lbl, self._zoom_in_btn):
-            zb.setStyleSheet(zoom_pill_qss)
-        self._add_input.setStyleSheet(f"font-size: {max(11, round(12.5 * s))}px; padding: {max(5, round(7 * s))}px 11px;")
-        self._add_btn.setStyleSheet(f"font-size: {max(11, round(12.0 * s))}px; padding: {max(5, round(6 * s))}px 12px;")
-        self._foot.setStyleSheet(
-            f"QFrame {{ border-top: 1px solid {pal['card_border']}; background-color: {pal['foot_bg']}; "
-            f"border-bottom-left-radius: 17px; border-bottom-right-radius: 17px; }} "
-            f"QPushButton {{ padding: {max(4, round(5 * s))}px {max(6, round(8 * s))}px; font-size: {max(10, round(11.5 * s))}px; }}"
-        )
-        self._resize_grip.setStyleSheet(
-            f"color: {pal['muted']}; font-size: 14px; font-weight: 700; background: transparent; border: none;"
-        )
-        self._zoom_lbl.setText(f"{int(round(s * 100))}%")
-
-    def cycle_size_preset(self) -> None:
-        cur_w = self.width()
-        next_idx = 0
-        for idx, (pw, _ph, _name) in enumerate(self.SIZE_PRESETS):
-            if cur_w < pw - 20:
-                next_idx = idx
-                break
-        else:
-            next_idx = 0
-        tw, th, name = self.SIZE_PRESETS[next_idx]
-        screen = self.screen() or QApplication.primaryScreen()
-        if screen is not None:
-            geo = screen.availableGeometry()
-            tw = min(tw, max(self.MIN_SIZE[0], geo.width() - 24))
-            th = min(th, max(self.MIN_SIZE[1], geo.height() - 28))
-            old_right = self.x() + self.width()
-            new_x = max(geo.left() + 8, min(old_right - tw, geo.right() - tw - 12))
-            new_y = max(geo.top() + 8, min(self.y(), geo.bottom() - th - 12))
-            self.setGeometry(new_x, new_y, tw, th)
-        else:
-            self.resize(tw, th)
-        self._size_preset_btn.setToolTip(
-            f"当前档位：{name} ({tw}×{th}) · 点击切换尺寸，或直接拖拽四边/四角自由缩放"
-        )
-        self._save_ui_state()
         self.refresh_view()
 
     def set_patrol_busy(self, busy: bool) -> None:
@@ -1815,57 +1440,23 @@ class FloatingMiniWidget(QWidget):
         )
         self._patrol_btn.setText("同步中..." if busy else idle_txt)
 
-    def _toggle_pin(self) -> None:
-        self._pinned = not self._pinned
-        flags = Qt.WindowType.FramelessWindowHint
-        if self._pinned:
-            flags |= Qt.WindowType.WindowStaysOnTopHint
-        pos = self.pos()
-        self.setWindowFlags(flags)
-        self.move(pos)
-        self.show()
-        self._pin_btn.setStyleSheet(
-            "" if self._pinned else "color: #64748b;"
-        )
-        self._pin_btn.setToolTip("置顶开/关（当前已置顶）" if self._pinned else "置顶开/关（当前未置顶）")
-
-    def _toggle_add_high(self) -> None:
-        self._add_high = not self._add_high
-        self._prio_btn.setStyleSheet(
-            "background-color: rgba(244,63,94,65); border-color: #fb7185; color: #fb7185;" if self._add_high else ""
-        )
-
-    def _set_filter(self, key: str) -> None:
-        self._filter = key
-        for k, btn in self._filter_btns.items():
-            btn.setProperty("active", k == key)
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
-        self.refresh_view()
-
-    def _set_platform_filter(self, platform: str) -> None:
-        key = str(platform or "all").strip().lower()
-        if key not in self._platform_btns:
-            key = "all"
-        self._platform_filter = key
-        for k, btn in self._platform_btns.items():
-            btn.setProperty("active", k == key)
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
-        self.refresh_view()
-
     def _add_task(self) -> None:
         title = self._add_input.text().strip()
         if not title:
             return
+        try:
+            result = self.focus_panel.api.request(
+                "POST", "/api/v1/tasks/quick",
+                dict(text=title, priority="high" if self._add_high else "normal",
+                     source_title="桌面小浮窗", expected_revision=0),
+                str(uuid4()),
+            )
+        except ValueError:
+            self._banner.setText("请检查任务标题、子任务名称与时长")
+            return
         self._add_input.clear()
-        self.store.add_task(
-            title=title,
-            priority="high" if self._add_high else "normal",
-            source_title="桌面小浮窗",
-            source_platform="manual",
-            deduplicate=False,
-        )
+        self.focus_panel.selected = result["task"]["task_uuid"]
+        self.refresh_view()
         self.data_changed.emit()
 
     def ingest_wecom_pasted_text(
@@ -1889,75 +1480,38 @@ class FloatingMiniWidget(QWidget):
             self.data_changed.emit()
         return res
 
-    def _open_wecom_paste_dialog(self) -> None:
-        cb = QApplication.clipboard()
-        clip_txt = cb.text().strip() if cb is not None else ""
-        default_plat = "wechat" if (sys.platform == "darwin" and self._app_mode != "wecom") else "wecom"
-        dlg = WeComPasteDialog(
-            self,
-            initial_text=clip_txt if len(clip_txt) <= 4000 else "",
-            default_platform=default_plat,
-        )
-        dlg.setStyleSheet(build_theme_qss(self._theme_id))
-        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.raw_text():
-            self.ingest_wecom_pasted_text(
-                dlg.raw_text(),
-                chat_name=dlg.chat_name(),
-                source_platform=dlg.source_platform(),
-            )
-
-    def _clear_done(self) -> None:
-        self.store.clear_completed_tasks()
-        self.data_changed.emit()
-
-    def _on_toggle(self, task_id: int, done: bool) -> None:
-        self.store.toggle_task(task_id, done)
-        self.data_changed.emit()
-
-    def _on_delete(self, task_id: int) -> None:
-        self.store.delete_task(task_id)
-        self.data_changed.emit()
-
-    def refresh_view(self) -> None:
-        all_tasks = sort_tasks_with_lead_time(self.store.list_tasks(include_done=True))
+    def refresh_view(self, *, snapshot=None) -> None:
+        self.focus_panel.refresh()
+        all_tasks = snapshot[1] if snapshot else sort_tasks_with_lead_time(self.store.list_tasks(include_done=True))
         logs = self.store.list_sync_logs(limit=1)
-        todo_cnt = sum(1 for t in all_tasks if t.status != "done")
-        done_cnt = sum(1 for t in all_tasks if t.status == "done")
-        high_cnt = sum(1 for t in all_tasks if t.status != "done" and t.priority == "high")
+        todo_cnt = sum(1 for t in all_tasks if not t.finished)
+        done_cnt = sum(1 for t in all_tasks if t.finished)
+        high_cnt = sum(1 for t in all_tasks if not t.finished and t.priority == "high")
         total = len(all_tasks)
         pct = (done_cnt / total * 100.0) if total else 0.0
 
         self._ring.set_percent(pct)
-        self._sub_lbl.setText(f"{todo_cnt} 待办 · {done_cnt}/{total} 已完成")
+        from .campus.desktop import home
+        lesson, _, visible = home(self.store)
+        self._lesson.setVisible(visible)
+        self._lesson.setToolTip(lesson)
+        self._lesson.setText(self._lesson.fontMetrics().elidedText(lesson, Qt.TextElideMode.ElideRight, max(160, self.width()-58)))
+        day = date.today().isoformat()
+        planned = sum(t.scheduled_date == day and t.status != "done" for t in all_tasks)
+        if self._theme_id == "tju":
+            self._sub_lbl.setText(f"待办 {todo_cnt} · 今日 {planned} · 完成 {done_cnt}/{total}")
+        else:
+            self._sub_lbl.setText(f"{todo_cnt} 待办 · 今天计划 {planned} · {done_cnt}/{total} 已完成")
         self._filter_btns["todo"].setText(f"待办 {todo_cnt}")
         self._filter_btns["high"].setText(f"高优 {high_cnt}")
         self._filter_btns["all"].setText(f"全部 {total}")
         self._filter_btns["done"].setText(f"已完成 {done_cnt}")
 
-        if self._filter == "todo":
-            status_bucket = [t for t in all_tasks if t.status != "done"]
-        elif self._filter == "high":
-            status_bucket = [t for t in all_tasks if t.status != "done" and t.priority == "high"]
-        elif self._filter == "done":
-            status_bucket = [t for t in all_tasks if t.status == "done"]
-        else:
-            status_bucket = all_tasks
-
-        plat_counts = {"all": len(status_bucket), "wechat": 0, "qq": 0, "wecom": 0, "manual": 0}
-        for t in status_bucket:
-            plat = normalize_source_platform(
-                getattr(t, "source_platform", None),
-                source_bundle_id=t.source_bundle_id,
-                source_title=t.source_title,
-            )
-            if plat in plat_counts:
-                plat_counts[plat] += 1
-        for pkey, plabel in PLATFORM_FILTER_OPTIONS:
-            self._platform_btns[pkey].setText(f"{plabel} ({plat_counts.get(pkey, 0)})")
+        visible = self._visible_tasks(all_tasks)
 
         if logs:
-            l = logs[0]
-            self._banner.setText(f"● {l.agent_name} · {l.synced_at[5:16]}：{l.summary}")
+            latest = logs[0]
+            self._banner.setText(f"● {latest.agent_name} · {latest.synced_at[5:16]}：{latest.summary}")
         else:
             ready_txt = (
                 "● 已就绪 · 微信 + QQ + 企微 三端本地实时同步"
@@ -1970,221 +1524,12 @@ class FloatingMiniWidget(QWidget):
             )
             self._banner.setText(ready_txt)
 
-        if self._platform_filter != "all":
-            plat_tasks = sort_tasks_with_lead_time(
-                self.store.list_tasks(include_done=True, source_platform=self._platform_filter)
-            )
-        else:
-            plat_tasks = all_tasks
-
-        if self._filter == "todo":
-            visible = [t for t in plat_tasks if t.status != "done"]
-        elif self._filter == "high":
-            visible = [t for t in plat_tasks if t.status != "done" and t.priority == "high"]
-        elif self._filter == "done":
-            visible = [t for t in plat_tasks if t.status == "done"]
-        else:
-            visible = plat_tasks
-
-        while self._list_lay.count() > 1:
-            item = self._list_lay.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.hide()
-                w.setParent(None)
-                w.deleteLater()
-
-        if not visible:
-            empty = QLabel("当前分类下没有待办事项")
-            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            empty.setObjectName("MutedLabel")
-            empty.setStyleSheet("font-size: 13px; padding: 36px 8px; background: transparent;")
-            self._list_lay.insertWidget(0, empty)
-            return
-
-        use_compact = self.width() < round(620 * max(1.0, self._zoom))
-        for idx, t in enumerate(visible):
-            card = TaskCardWidget(t, compact=use_compact, scale=self._zoom, theme_id=self._theme_id)
-            card.toggled.connect(self._on_toggle)
-            card.deleted.connect(self._on_delete)
-            self._list_lay.insertWidget(idx, card)
-
-    def _hit_test_edges(self, local_pos: QPoint) -> str:
-        m = self.RESIZE_MARGIN
-        w, h = self.width(), self.height()
-        x, y = local_pos.x(), local_pos.y()
-        edges = ""
-        if y <= m:
-            edges += "T"
-        elif y >= h - m:
-            edges += "B"
-        if x <= m:
-            edges += "L"
-        elif x >= w - m:
-            edges += "R"
-        return edges
-
-    @staticmethod
-    def _cursor_for_edges(edges: str) -> Qt.CursorShape | None:
-        if edges in ("TL", "BR"):
-            return Qt.CursorShape.SizeFDiagCursor
-        if edges in ("TR", "BL"):
-            return Qt.CursorShape.SizeBDiagCursor
-        if edges in ("L", "R"):
-            return Qt.CursorShape.SizeHorCursor
-        if edges in ("T", "B"):
-            return Qt.CursorShape.SizeVerCursor
-        return None
-
-    def _update_hover_cursor(self, local_pos: QPoint) -> None:
-        edges = self._hit_test_edges(local_pos)
-        cur = self._cursor_for_edges(edges)
-        if cur is not None:
-            self.setCursor(cur)
-        else:
-            self.unsetCursor()
-
-    def _begin_resize(self, edges: str, global_pos: QPoint) -> None:
-        self._resize_edges = edges
-        self._resize_start_global = global_pos
-        self._resize_start_geo = QRect(self.geometry())
-        self._drag_offset = None
-        cur = self._cursor_for_edges(edges)
-        if cur is not None:
-            self.setCursor(cur)
-
-    def _apply_resize(self, global_pos: QPoint) -> None:
-        if not self._resize_edges or self._resize_start_global is None or self._resize_start_geo is None:
-            return
-        delta = global_pos - self._resize_start_global
-        geo = QRect(self._resize_start_geo)
-        min_w, min_h = self.minimumWidth(), self.minimumHeight()
-
-        if "R" in self._resize_edges:
-            geo.setRight(max(geo.left() + min_w - 1, geo.right() + delta.x()))
-        if "B" in self._resize_edges:
-            geo.setBottom(max(geo.top() + min_h - 1, geo.bottom() + delta.y()))
-        if "L" in self._resize_edges:
-            new_left = min(geo.right() - min_w + 1, geo.left() + delta.x())
-            geo.setLeft(new_left)
-        if "T" in self._resize_edges:
-            new_top = min(geo.bottom() - min_h + 1, geo.top() + delta.y())
-            geo.setTop(new_top)
-
-        self.setGeometry(geo)
-
-    def eventFilter(self, watched: Any, event: Any) -> bool:
-        etype = event.type()
-        grip = getattr(self, "_resize_grip", None)
-        if grip is not None and watched is grip:
-            if etype == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
-                self._begin_resize("BR", event.globalPosition().toPoint())
-                return True
-            if etype == QEvent.Type.MouseMove and self._resize_edges and (event.buttons() & Qt.MouseButton.LeftButton):
-                self._apply_resize(event.globalPosition().toPoint())
-                return True
-            if etype == QEvent.Type.MouseButtonRelease and self._resize_edges:
-                self._resize_edges = ""
-                self._resize_start_global = None
-                self._resize_start_geo = None
-                self._save_ui_state()
-                self.refresh_view()
-                return True
-        elif watched in (self._shell, self._header, self._foot):
-            if etype == QEvent.Type.MouseMove:
-                local_pos = self.mapFromGlobal(event.globalPosition().toPoint())
-                if self._resize_edges and (event.buttons() & Qt.MouseButton.LeftButton):
-                    self._apply_resize(event.globalPosition().toPoint())
-                    return True
-                if not (event.buttons() & Qt.MouseButton.LeftButton):
-                    edges = self._hit_test_edges(local_pos)
-                    cur = self._cursor_for_edges(edges)
-                    if cur is not None:
-                        watched.setCursor(cur)
-                    elif watched is self._header:
-                        watched.setCursor(Qt.CursorShape.OpenHandCursor)
-                    else:
-                        watched.unsetCursor()
-            elif etype == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
-                local_pos = self.mapFromGlobal(event.globalPosition().toPoint())
-                edges = self._hit_test_edges(local_pos)
-                if edges:
-                    self._begin_resize(edges, event.globalPosition().toPoint())
-                    return True
-            elif etype == QEvent.Type.MouseButtonRelease and self._resize_edges:
-                self._resize_edges = ""
-                self._resize_start_global = None
-                self._resize_start_geo = None
-                self._save_ui_state()
-                self.refresh_view()
-                return True
-        return super().eventFilter(watched, event)
-
-    def mousePressEvent(self, event: Any) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            local_pos = event.position().toPoint()
-            edges = self._hit_test_edges(local_pos)
-            if edges:
-                self._begin_resize(edges, event.globalPosition().toPoint())
-                return
-            if self._header.geometry().contains(self._shell.mapFromParent(local_pos)):
-                self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
-                self._header.setCursor(Qt.CursorShape.ClosedHandCursor)
-
-    def mouseMoveEvent(self, event: Any) -> None:
-        if self._resize_edges and (event.buttons() & Qt.MouseButton.LeftButton):
-            self._apply_resize(event.globalPosition().toPoint())
-            return
-        if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
-            self.move(event.globalPosition().toPoint() - self._drag_offset)
-            return
-        self._update_hover_cursor(event.position().toPoint())
-
-    def mouseReleaseEvent(self, event: Any) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            was_resizing = bool(self._resize_edges)
-            changed = bool(self._resize_edges or self._drag_offset is not None)
-            self._resize_edges = ""
-            self._resize_start_global = None
-            self._resize_start_geo = None
-            self._drag_offset = None
-            self._header.setCursor(Qt.CursorShape.OpenHandCursor)
-            self.unsetCursor()
-            if changed:
-                self._save_ui_state()
-            if was_resizing:
-                self.refresh_view()
-
-    def wheelEvent(self, event: Any) -> None:
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            delta = event.angleDelta().y()
-            if delta > 0:
-                self.step_zoom(1)
-            elif delta < 0:
-                self.step_zoom(-1)
-            event.accept()
-            return
-        super().wheelEvent(event)
-
-    def keyPressEvent(self, event: Any) -> None:
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            key = event.key()
-            if key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
-                self.step_zoom(1)
-                event.accept()
-                return
-            if key == Qt.Key.Key_Minus:
-                self.step_zoom(-1)
-                event.accept()
-                return
-            if key == Qt.Key.Key_0:
-                self.set_zoom(1.0)
-                event.accept()
-                return
-        super().keyPressEvent(event)
+        visible.sort(key=lambda t: not t.pinned)
+        render_cards(self,self._list_lay,visible,TaskCardWidget,
+                     compact=self.width()<round(620*max(1.0,self._zoom)),scale=self._zoom)
 
 
-class DesktopMainWindow(QMainWindow):
+class DesktopMainWindow(DesktopWindowBase, _TaskActions):
     """Pure-Todo native Desktop Studio window (Daily To-Dos + WeChat Sync & Multi-LLM Config)."""
 
     switch_to_floating = Signal()
@@ -2193,6 +1538,7 @@ class DesktopMainWindow(QMainWindow):
     request_rescan = Signal()
     data_changed = Signal()
     worker_config_changed = Signal()
+    backup_finished = Signal(str, str)
     theme_changed = Signal(str)
 
     def __init__(
@@ -2225,7 +1571,9 @@ class DesktopMainWindow(QMainWindow):
         default_theme = _default_theme_for_app_mode(self._app_mode)
         self._theme_id = _normalize_theme_id(saved_ui.get("theme"), default=default_theme)
         self._provider_drafts: dict[str, dict[str, str]] = {}
-        self._active_cfg_backend = "ollama"
+        self._provider_models: dict[str, list[str]] = {}
+        self._unreadable_keys: set[str] = set()
+        self._active_cfg_backend = "rules"
         self._cfg_dirty = False
         self._cfg_loaded_once = False
         self._cfg_syncing = False
@@ -2238,7 +1586,7 @@ class DesktopMainWindow(QMainWindow):
         self._update_check_thread: UpdateCheckWorkerThread | None = None
         self._update_apply_thread: UpdateApplyWorkerThread | None = None
         self._latest_update_info: dict[str, Any] | None = None
-        self._filter = "todo"
+        self._filter = "today"
         self._platform_filter = "all"
         self._sort_mode = "time"
         is_hybrid = self._app_mode == "hybrid"
@@ -2259,7 +1607,13 @@ class DesktopMainWindow(QMainWindow):
         root = QWidget()
         root.setObjectName("MainRoot")
         self.setCentralWidget(root)
-        main_lay = QHBoxLayout(root)
+        frame_lay = QVBoxLayout(root)
+        frame_lay.setContentsMargins(0, 0, 0, 0)
+        frame_lay.setSpacing(0)
+        self._campus_header = campus_theme.CampusHeader()
+        frame_lay.addWidget(self._campus_header)
+        main_lay = QHBoxLayout()
+        frame_lay.addLayout(main_lay, 1)
         main_lay.setContentsMargins(0, 0, 0, 0)
         main_lay.setSpacing(0)
 
@@ -2268,10 +1622,12 @@ class DesktopMainWindow(QMainWindow):
         sidebar.setObjectName("Sidebar")
         sidebar.setFixedWidth(228)
         sb_lay = QVBoxLayout(sidebar)
-        sb_lay.setContentsMargins(16, 20, 16, 16)
-        sb_lay.setSpacing(8)
+        sb_lay.setContentsMargins(16, 14, 16, 14)
+        sb_lay.setSpacing(5)
 
-        brand_row = QHBoxLayout()
+        self._brand = QWidget()
+        brand_row = QHBoxLayout(self._brand)
+        brand_row.setContentsMargins(0, 4, 0, 10)
         brand_row.setSpacing(10)
         icon_lbl = QLabel()
         icon_lbl.setPixmap(make_app_icon(36).pixmap(36, 36))
@@ -2293,35 +1649,52 @@ class DesktopMainWindow(QMainWindow):
         b_col.addWidget(b_t)
         b_col.addWidget(b_s)
         brand_row.addLayout(b_col, 1)
-        sb_lay.addLayout(brand_row)
-        sb_lay.addSpacing(14)
-
-        nav_labels = (
-            "日常待办",
-            "三端同步与 AI" if is_hybrid else ("企微同步与 AI" if is_wecom else "微信同步与 AI"),
-        )
-        self._nav_btns: list[QPushButton] = []
-        for idx, text in enumerate(nav_labels):
-            b = QPushButton(text)
-            b.setProperty("nav", True)
-            b.setProperty("active", idx == 0)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.clicked.connect(lambda _=False, i=idx: self._switch_tab(i))
-            self._nav_btns.append(b)
-            sb_lay.addWidget(b)
-
+        sb_lay.addWidget(self._brand)
+        self._nav_captions = []
+        self._nav_icons = {}
+        self._campus_buttons = {}
+        self._campus_section = ""
+        from .campus.desktop import NAVIGATION
+        self._view_buttons = {}
+        for key, (text, _) in NAVIGATION.items():
+            button = QPushButton(text)
+            button.setProperty("nav", True)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._nav_icons[button] = campus_theme.nav_icon(key)
+            if key in ("today", "tasks"):
+                button.clicked.connect(lambda checked=False, k=key: self.select_view("todo" if k=="tasks" else k))
+                self._view_buttons[key] = button
+            else:
+                button.clicked.connect(lambda checked=False, k=key: self.show_campus(k))
+                self._campus_buttons[key] = button
+            if key != "sources":
+                sb_lay.addWidget(button)
+                continue
+            settings = QHBoxLayout()
+            settings.setSpacing(2)
+            settings.addWidget(button, 1)
+            options = QPushButton("工具")
+            options.setObjectName("DesktopTools")
+            options.setFixedWidth(60)
+            options.setAccessibleName("桌面设置与工具")
+            options.setToolTip("同步与 AI 配置、导入课程、浏览器打开")
+            options.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._desktop_menu = QMenu(options)
+            label = "三端同步与 AI" if is_hybrid else ("企微同步与 AI" if is_wecom else "微信同步与 AI")
+            self._desktop_menu.addAction(label, lambda: self._switch_tab(1))
+            self._desktop_menu.addAction("导入课程 JSON", self.import_course)
+            self._desktop_menu.addAction("浏览器打开", self.web_workbench)
+            options.setMenu(self._desktop_menu)
+            settings.addWidget(options)
+            sb_lay.addLayout(settings)
+            self._nav_btns = [self._view_buttons["tasks"], options]
         sb_lay.addStretch(1)
 
-        # Compact 5-skin theme selector
         theme_card = QFrame()
         theme_card.setObjectName("ThemeCard")
         t_lay = QVBoxLayout(theme_card)
         t_lay.setContentsMargins(10, 8, 10, 8)
         t_lay.setSpacing(6)
-        t_lbl = QLabel("界面风格")
-        t_lbl.setObjectName("MutedLabel")
-        t_lbl.setStyleSheet("font-size: 11px; font-weight: 700;")
-        t_lay.addWidget(t_lbl)
         self._theme_combo = QComboBox()
         for tid, tlabel in THEME_OPTIONS:
             self._theme_combo.addItem(tlabel, tid)
@@ -2333,6 +1706,14 @@ class DesktopMainWindow(QMainWindow):
         t_lay.addWidget(self._theme_combo)
         sb_lay.addWidget(theme_card)
 
+        logs = self.store.list_sync_logs(limit=1)
+        self._sync_stamp = QLabel("尚无同步记录")
+        self._sync_stamp.setObjectName("MutedLabel")
+        self._sync_stamp.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        if logs:
+            label = {"error": "同步异常", "partial": "部分同步"}.get(logs[0].status, "上次同步")
+            self._sync_stamp.setText(f"{label} {logs[0].synced_at[5:16]}")
+        sb_lay.addWidget(self._sync_stamp)
         self._side_sync_btn = QPushButton(
             "立即三端同步" if is_hybrid else ("立即同步企微" if is_wecom else "立即同步微信")
         )
@@ -2396,6 +1777,7 @@ class DesktopMainWindow(QMainWindow):
         self._stack.setCurrentIndex(0)
         right_col.addWidget(self._stack, 1)
         main_lay.addLayout(right_col, 1)
+        self.setStyleSheet(build_theme_qss(self._theme_id))
         self._apply_theme_widgets(self._theme_id)
         self._load_hybrid_cfg(force=True)
         self._maybe_schedule_startup_update_check()
@@ -2409,19 +1791,31 @@ class DesktopMainWindow(QMainWindow):
 
     def _apply_theme_widgets(self, theme_id: str) -> None:
         is_light = _is_light_theme(theme_id)
+        campus = theme_id == "tju"
+        self._campus_header.setVisible(campus)
+        self._brand.setVisible(not campus)
+        self._heading_date.setVisible(campus)
+        self._main_patrol_btn.setVisible(False)
+        self._m_source_hint.setVisible(not campus)
+        self._heading.setText(self._original_heading)
+        self.setWindowIcon(make_app_icon(campus=campus))
+        for caption in self._nav_captions:
+            caption.setVisible(campus)
+        for button, icon in self._nav_icons.items():
+            button.setIcon(icon if campus else QIcon())
         if hasattr(self, "_main_ring"):
             self._main_ring.set_theme(theme_id)
         if hasattr(self, "_kpi_todo_val"):
             self._kpi_todo_val.setStyleSheet(
-                f"color: {'#0284c7' if is_light else '#38bdf8'}; font-size: 26px; font-weight: 800; background: transparent;"
+                f"color: {'#014c83' if campus else '#0284c7' if is_light else '#38bdf8'}; font-size: 26px; font-weight: 800; background: transparent;"
             )
         if hasattr(self, "_kpi_high_val"):
             self._kpi_high_val.setStyleSheet(
-                f"color: {'#e11d48' if is_light else '#fb7185'}; font-size: 26px; font-weight: 800; background: transparent;"
+                f"color: {'#ac3731' if campus else '#e11d48' if is_light else '#fb7185'}; font-size: 26px; font-weight: 800; background: transparent;"
             )
         if hasattr(self, "_kpi_done_val"):
             self._kpi_done_val.setStyleSheet(
-                f"color: {'#059669' if is_light else '#34d399'}; font-size: 26px; font-weight: 800; background: transparent;"
+                f"color: {'#3371a4' if campus else '#059669' if is_light else '#34d399'}; font-size: 26px; font-weight: 800; background: transparent;"
             )
         if hasattr(self, "_cfg_privacy_lbl"):
             self._apply_privacy_banner_style(self._selected_backend())
@@ -2436,7 +1830,7 @@ class DesktopMainWindow(QMainWindow):
             self._cfg_privacy_lbl.setStyleSheet(
                 f"background: {bg}; border: 1px solid {bd}; border-radius: 8px; padding: 8px 12px; color: {fg}; font-size: 12px;"
             )
-        elif code in ("ollama", "local_openai"):
+        elif code in ("rules", "ollama", "local_openai"):
             fg = "#047857" if is_light else "#6ee7b7"
             bg = "rgba(16,185,129,22)" if is_light else "rgba(16,185,129,28)"
             bd = "rgba(5,150,105,110)" if is_light else "rgba(52,211,153,100)"
@@ -2469,19 +1863,39 @@ class DesktopMainWindow(QMainWindow):
         self.refresh_view()
         self.theme_changed.emit(tid)
 
-    def _switch_tab(self, index: int) -> None:
-        self._stack.setCurrentIndex(index)
-        for i, b in enumerate(self._nav_btns):
-            b.setProperty("active", i == index)
-            b.style().unpolish(b)
-            b.style().polish(b)
-        self.refresh_view()
+    def select_view(self,key):
+        if self._theme_id=="tju" and key in ("today","inbox","archive","todo"):
+            self.show_campus("tasks" if key=="todo" else key)
+            return
+        self._switch_tab(0)
+        self._set_filter(key)
+
+    def show_campus(self, key):
+        from .campus.desktop import show
+        return show(self, key)
+
+    def import_course(self):
+        from PySide6.QtWidgets import QMessageBox
+        from .course import read_export
+        path,_ = QFileDialog.getOpenFileName(self,"选择课程工作台 v1 导出","","JSON (*.json)")
+        if path:
+            try:
+                counts = read_export(path,self.store.service)
+                self.data_changed.emit()
+                self.refresh_view()
+                QMessageBox.information(self,"课程同步",f"新增 {counts['added']}，更新 {counts['updated']}，待核对 {counts['review']}")
+            except Exception as exc:
+                QMessageBox.warning(self,"课程同步失败",str(exc))
+
+    def web_workbench(self):
+        from .workbench_cli import open_web
+        open_web(self.store)
 
     def _build_todo_page(self) -> QWidget:
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(24, 20, 24, 18)
-        lay.setSpacing(14)
+        lay.setContentsMargins(24, 16, 24, 14)
+        lay.setSpacing(11)
 
         # Top header
         is_hybrid = self._app_mode == "hybrid"
@@ -2494,12 +1908,22 @@ class DesktopMainWindow(QMainWindow):
         )
         h_lbl.setObjectName("PageHeading")
         h_lbl.setStyleSheet("font-size: 21px; font-weight: 800;")
+        self._heading = h_lbl
+        self._original_heading = h_lbl.text()
         top.addWidget(h_lbl)
+        self._heading_date = QLabel()
+        self._heading_date.setObjectName("CampusDate")
+        top.addSpacing(10)
+        top.addWidget(self._heading_date)
         top.addStretch(1)
 
-        self._main_wecom_paste_btn = QPushButton("粘贴/导入企微消息提纯")
+        reminders = QPushButton("提醒中心")
+        reminders.clicked.connect(lambda: self.show_campus("reminders"))
+        top.addWidget(reminders)
+
+        self._main_wecom_paste_btn = QPushButton("粘贴消息或本人清单")
         self._main_wecom_paste_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._main_wecom_paste_btn.setToolTip("零管理员权限：粘贴复制的企业微信群消息或通知，一键 AI 提纯生成「企微」待办")
+        self._main_wecom_paste_btn.setToolTip("选择来源并粘贴消息，勾选本人清单可在本地逐条生成任务")
         self._main_wecom_paste_btn.clicked.connect(self._open_wecom_paste_dialog)
         top.addWidget(self._main_wecom_paste_btn)
 
@@ -2519,6 +1943,21 @@ class DesktopMainWindow(QMainWindow):
         clear_btn.clicked.connect(self._clear_done)
         top.addWidget(clear_btn)
         lay.addLayout(top)
+
+        self._campus_info = QWidget()
+        info_row = QHBoxLayout(self._campus_info)
+        info_row.setContentsMargins(0, 0, 0, 0)
+        info_row.setSpacing(12)
+        self._shortcuts = []
+        for name, section in (("NextLesson","schedule"),("NextExam","exams")):
+            b = QPushButton()
+            b.setObjectName(name)
+            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _=False, key=section: self.show_campus(key))
+            info_row.addWidget(b,1)
+            self._shortcuts.append(b)
+        lay.addWidget(self._campus_info)
 
         # KPI Cards
         kpi_row = QHBoxLayout()
@@ -2575,7 +2014,8 @@ class DesktopMainWindow(QMainWindow):
         bar = QHBoxLayout()
         bar.setSpacing(8)
         self._m_filter_btns: dict[str, QPushButton] = {}
-        for k, label in (("todo", "待办"), ("high", "高优"), ("all", "全部"), ("done", "已完成")):
+        for k, label in (("todo", "待办"), ("high", "高优"), ("all", "全部"), ("done", "已完成"),
+                         ("inbox", "待确认"), ("archive", "归档")):
             b = QPushButton(label)
             b.setProperty("chip", True)
             b.setProperty("active", k == self._filter)
@@ -2592,7 +2032,10 @@ class DesktopMainWindow(QMainWindow):
         self._m_search = QLineEdit()
         self._m_search.setPlaceholderText("搜索待办关键词或群名...")
         self._m_search.setFixedWidth(210)
-        self._m_search.textChanged.connect(lambda _: self.refresh_view())
+        self._search_timer=QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.timeout.connect(lambda: self.refresh_view() if self.store.db_path.exists() else None)
+        self._m_search.textChanged.connect(lambda _: self._search_timer.start(100))
         bar.addWidget(self._m_search)
         lay.addLayout(bar)
 
@@ -2604,17 +2047,8 @@ class DesktopMainWindow(QMainWindow):
         plat_lbl.setObjectName("MutedLabel")
         plat_lbl.setStyleSheet("font-size: 12px; font-weight: 700;")
         plat_bar.addWidget(plat_lbl)
-        self._m_platform_btns: dict[str, QPushButton] = {}
-        for pkey, plabel in PLATFORM_FILTER_OPTIONS:
-            pb = QPushButton(f"{plabel} (0)")
-            pb.setProperty("platChip", True)
-            pb.setProperty("platform", pkey)
-            pb.setProperty("active", pkey == self._platform_filter)
-            pb.setCursor(Qt.CursorShape.PointingHandCursor)
-            pb.clicked.connect(lambda _=False, pk=pkey: self._set_platform_filter(pk))
-            self._m_platform_btns[pkey] = pb
-            plat_bar.addWidget(pb)
-        plat_bar.addStretch(1)
+        self._build_platform_buttons(plat_bar)
+        self._m_platform_btns = self._platform_btns
         self._m_source_hint = QLabel(
             "微信 + QQ + 企微 三端统一聚合 · 独立容错"
             if self._app_mode == "hybrid"
@@ -2625,6 +2059,26 @@ class DesktopMainWindow(QMainWindow):
         plat_bar.addWidget(self._m_source_hint)
         lay.addLayout(plat_bar)
 
+        cat_bar = QHBoxLayout()
+        cat_bar.setContentsMargins(0, 0, 0, 0)
+        cat_bar.setSpacing(7)
+        cat_lbl = QLabel("分类筛选：")
+        cat_lbl.setObjectName("MutedLabel")
+        cat_lbl.setStyleSheet("font-size: 12px; font-weight: 700;")
+        cat_bar.addWidget(cat_lbl)
+        self._category_filter = QComboBox()
+        self._category_filter.setMinimumWidth(180)
+        self._category_filter.setMaximumWidth(260)
+        self._category_filter.addItem("全部分类", "")
+        self._category_filter.currentIndexChanged.connect(lambda _=False: self.refresh_view())
+        cat_bar.addWidget(self._category_filter)
+        self._category_manage_btn = QPushButton("管理分类")
+        self._category_manage_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._category_manage_btn.clicked.connect(lambda: show_category_manager(self))
+        cat_bar.addWidget(self._category_manage_btn)
+        cat_bar.addStretch(1)
+        lay.addLayout(cat_bar)
+
         # Scroll list
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -2633,7 +2087,8 @@ class DesktopMainWindow(QMainWindow):
         self._m_list_host = QWidget()
         self._m_list_host.setMinimumWidth(0)
         self._m_list_host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-        self._m_list_host.setStyleSheet("background: transparent;")
+        self._m_list_host.setObjectName("TaskListHost")
+        self._m_list_host.setStyleSheet("QWidget#TaskListHost { background: transparent; }")
         self._m_list_lay = QVBoxLayout(self._m_list_host)
         self._m_list_lay.setContentsMargins(0, 2, 6, 8)
         self._m_list_lay.setSpacing(9)
@@ -2645,6 +2100,8 @@ class DesktopMainWindow(QMainWindow):
     def _add_kpi(self, parent_lay: QHBoxLayout, label: str, val: str, color: str) -> QLabel:
         card = QFrame()
         card.setObjectName("KpiCard")
+        if label == "高优紧急":
+            card.setProperty("type","high")
         cl = QVBoxLayout(card)
         cl.setContentsMargins(16, 12, 16, 12)
         cl.setSpacing(4)
@@ -2701,7 +2158,7 @@ class DesktopMainWindow(QMainWindow):
         cl.setContentsMargins(16, 14, 16, 14)
         cl.setSpacing(10)
 
-        ai_sec = QLabel("1. 微信 4.x 本地解码与 AI 提炼引擎")
+        ai_sec = QLabel("1. 模型连接与自动巡检")
         ai_sec.setObjectName("BrandTitle")
         ai_sec.setStyleSheet("font-size: 14px; font-weight: 800;")
         cl.addWidget(ai_sec)
@@ -2740,7 +2197,7 @@ class DesktopMainWindow(QMainWindow):
         self._cfg_base_url = QLineEdit()
         self._cfg_base_url.setMinimumHeight(34)
         self._cfg_base_url.setPlaceholderText("http://127.0.0.1:11434")
-        self._cfg_base_url.textChanged.connect(self._on_cfg_field_edited)
+        self._cfg_base_url.textChanged.connect(self._on_endpoint_edited)
         row_url.addWidget(self._cfg_base_url, 1)
         cl.addLayout(row_url)
 
@@ -2749,18 +2206,14 @@ class DesktopMainWindow(QMainWindow):
         model_lbl = QLabel("模型名称：")
         model_lbl.setFixedWidth(74)
         row_model.addWidget(model_lbl)
-        self._cfg_model = QLineEdit()
+        self._cfg_model = QComboBox()
         self._cfg_model.setMinimumHeight(34)
-        self._cfg_model.setPlaceholderText("qwen2.5:7b")
-        self._cfg_model.textChanged.connect(self._on_cfg_field_edited)
+        self._cfg_model.setMinimumWidth(240)
+        self._cfg_model.setEditable(False)
+        self._cfg_model.setPlaceholderText("请点击「获取模型」")
+        self._cfg_model.setToolTip("模型只能从服务商实际返回的模型列表中选择，不能手动填写")
+        self._cfg_model.currentIndexChanged.connect(self._on_cfg_model_changed)
         row_model.addWidget(self._cfg_model, 1)
-
-        self._cfg_model_picker = QComboBox()
-        self._cfg_model_picker.setMinimumWidth(170)
-        self._cfg_model_picker.setMinimumHeight(34)
-        self._cfg_model_picker.setToolTip("快速选择推荐模型或已检测到的模型")
-        self._cfg_model_picker.activated.connect(self._on_model_picker_activated)
-        row_model.addWidget(self._cfg_model_picker)
 
         self._fetch_models_btn = QPushButton("获取模型")
         self._fetch_models_btn.setMinimumHeight(34)
@@ -2776,7 +2229,7 @@ class DesktopMainWindow(QMainWindow):
         self._cfg_api_key = QLineEdit()
         self._cfg_api_key.setMinimumHeight(34)
         self._cfg_api_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self._cfg_api_key.textChanged.connect(self._on_cfg_field_edited)
+        self._cfg_api_key.textChanged.connect(self._on_endpoint_edited)
         row_key.addWidget(self._cfg_api_key, 1)
 
         self._cfg_key_toggle_btn = QPushButton("显示")
@@ -2788,10 +2241,16 @@ class DesktopMainWindow(QMainWindow):
         self._cfg_key_toggle_btn.clicked.connect(self._toggle_api_key_visibility)
         row_key.addWidget(self._cfg_key_toggle_btn)
         cl.addLayout(row_key)
+        self._cfg_target = QLabel()
+        self._cfg_target.setWordWrap(True)
+        self._cfg_target.setTextFormat(Qt.TextFormat.PlainText)
+        cl.addWidget(self._cfg_target)
+        self._cfg_base_url.textEdited.connect(self._clear_changed_key)
 
         row2 = QHBoxLayout()
         row2.setSpacing(8)
         self._cfg_msg = QLabel("提示：修改后点击保存立即生效，支持随时测试连接或立即同步微信待办。")
+        self._cfg_msg.setTextFormat(Qt.TextFormat.PlainText)
         self._cfg_msg.setObjectName("MutedLabel")
         self._cfg_msg.setWordWrap(True)
         self._cfg_msg.setStyleSheet("font-size: 12px;")
@@ -2802,7 +2261,10 @@ class DesktopMainWindow(QMainWindow):
         self._test_llm_btn.clicked.connect(self._start_test_llm)
         row2.addWidget(self._test_llm_btn)
 
-        save_btn = QPushButton("保存配置")
+        reset=QPushButton("放弃修改")
+        reset.clicked.connect(lambda: self._load_worker_cfg(force=True))
+        row2.addWidget(reset)
+        save_btn = QPushButton("保存并启用")
         save_btn.setProperty("primary", True)
         save_btn.setMinimumHeight(34)
         save_btn.clicked.connect(self._save_worker_cfg)
@@ -2810,7 +2272,7 @@ class DesktopMainWindow(QMainWindow):
 
         self._ai_run_btn = QPushButton("立即同步一次")
         self._ai_run_btn.setMinimumHeight(34)
-        self._ai_run_btn.clicked.connect(self.request_patrol.emit)
+        self._ai_run_btn.clicked.connect(self._run_saved_patrol)
         row2.addWidget(self._ai_run_btn)
         cl.addLayout(row2)
         self._svc_status_lbl = QLabel("服务检测中...")
@@ -2820,7 +2282,7 @@ class DesktopMainWindow(QMainWindow):
         cl.addWidget(self._svc_status_lbl)
         lay.addWidget(cfg_card)
 
-        self._apply_backend_ui("ollama", fill_fields=True)
+        self._apply_backend_ui("rules", fill_fields=True)
 
         # 2. QQ Dual-Source Sync Configuration Card
         self._qq_card = self._build_qq_source_card()
@@ -3044,7 +2506,7 @@ class DesktopMainWindow(QMainWindow):
         self._wecom_test_btn.clicked.connect(self._start_test_wecom_source)
         row_wc_drop.addWidget(self._wecom_test_btn)
 
-        self._wecom_cfg_paste_btn = QPushButton("粘贴企微消息提纯")
+        self._wecom_cfg_paste_btn = QPushButton("粘贴消息提炼")
         self._wecom_cfg_paste_btn.setMinimumHeight(34)
         self._wecom_cfg_paste_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._wecom_cfg_paste_btn.clicked.connect(self._open_wecom_paste_dialog)
@@ -3068,7 +2530,8 @@ class DesktopMainWindow(QMainWindow):
         ul.setSpacing(8)
 
         mode = detect_install_mode(PROJECT_ROOT)
-        mode_zh = "Git 仓库模式" if mode == "git" else "ZIP 绿色包模式"
+        installed = getattr(sys, "frozen", False)
+        mode_zh = "Windows 安装版" if installed else ("Git 仓库模式" if mode == "git" else "ZIP 绿色包模式")
 
         top = QHBoxLayout()
         top.setSpacing(10)
@@ -3124,8 +2587,62 @@ class DesktopMainWindow(QMainWindow):
         self._upd_apply_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._upd_apply_btn.clicked.connect(self.start_apply_update)
         act.addWidget(self._upd_apply_btn)
+        if installed:
+            self._upd_status_lbl.setText("升级时请退出工作台，再运行新版安装包。覆盖安装与卸载均保留个人数据。")
+            self._upd_apply_btn.hide()
         ul.addLayout(act)
+        data = QHBoxLayout()
+        data.addWidget(QLabel("任务与材料仅保存在个人数据目录"))
+        data.addStretch()
+        open_data = QPushButton("打开数据目录")
+        open_data.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.store.db_path.parent))))
+        data.addWidget(open_data)
+        self._backup_btn = QPushButton("备份任务与材料")
+        self._backup_btn.clicked.connect(self._backup_personal_data)
+        self.backup_finished.connect(self._on_backup_finished)
+        data.addWidget(self._backup_btn)
+        ul.addLayout(data)
         return card
+
+    def _backup_personal_data(self) -> None:
+        from PySide6.QtWidgets import QMessageBox
+        from .recovery import backup
+
+        folder = QFileDialog.getExistingDirectory(self, "选择个人备份位置（含任务原文，请妥善保管）")
+        if not folder:
+            return
+        target = Path(folder).resolve() / datetime.now().strftime("北洋工作台备份-%Y%m%d-%H%M%S")
+        if getattr(sys, "frozen", False) and target.is_relative_to(Path(sys.executable).resolve().parent):
+            QMessageBox.warning(self, "无法备份", "请选择程序安装目录以外的位置。")
+            return
+        self._backup_btn.setEnabled(False)
+        self._backup_btn.setText("备份中…")
+        source = self.store.db_path
+
+        def copy_snapshot():
+            import sqlite3
+
+            try:
+                backup(source, target)
+            except ValueError as exc:
+                reason = str(exc)
+            except (OSError, sqlite3.Error, RuntimeError):
+                reason = "请确认任务已停止，磁盘空间与目录权限正常。"
+            else:
+                reason = ""
+            self.backup_finished.emit(target.name, reason)
+
+        QThreadPool.globalInstance().start(copy_snapshot)
+
+    def _on_backup_finished(self, name, problem):
+        from PySide6.QtWidgets import QMessageBox
+
+        self._backup_btn.setEnabled(True)
+        self._backup_btn.setText("备份任务与材料")
+        if problem:
+            QMessageBox.warning(self, "备份未完成", problem)
+        else:
+            QMessageBox.information(self, "备份完成", f"已保存到 {name}。请另行保管模型和登录配置。")
 
     def _get_worker_config_path(self) -> Path:
         return self._worker_config_path_override or WORKER_CONFIG_PATH
@@ -3151,6 +2668,15 @@ class DesktopMainWindow(QMainWindow):
         code = str(backend or "ollama").strip().lower()
         preset = LLM_PROVIDER_PRESETS.get(code)
         saved_backend = str(cfg.get("backend") or "ollama").strip().lower()
+        active = profiles.active_profile(cfg)
+        if code != active and code in cfg.get("model_profiles",{}):
+            return profiles.unpack(cfg["model_profiles"][code])
+        if code == "rules":
+            return dict(base_url="", model="local-rules", api_key="")
+        if code in ("gateway", "zhipu", "dashscope", "siliconflow"):
+            if code == active and saved_backend == "openai_compatible":
+                return dict(base_url=cfg.get("api_base_url",""),model=cfg.get("api_model",""),api_key=profiles.read_secret(cfg))
+            return dict(base_url=preset["default_url"],model=preset["default_model"],api_key="")
         if code == "ollama":
             return {
                 "base_url": str(cfg.get("ollama_url") or preset["default_url"]).strip(),
@@ -3158,39 +2684,49 @@ class DesktopMainWindow(QMainWindow):
                 "api_key": "",
             }
         if code == "deepseek":
-            raw_ds_url = str(cfg.get("deepseek_url") or preset["default_url"]).strip()
-            if raw_ds_url.lower().endswith("/chat/completions"):
-                raw_ds_url = raw_ds_url[: -len("/chat/completions")].rstrip("/")
+            raw_ds_url = normalize_deepseek_base_url(
+                str(cfg.get("deepseek_url") or preset["default_url"]).strip())
             return {
                 "base_url": raw_ds_url or str(preset["default_url"]),
                 "model": str(cfg.get("deepseek_model") or preset["default_model"]).strip(),
-                "api_key": str(cfg.get("deepseek_api_key") or "").strip(),
+                "api_key": profiles.read_secret(cfg, "deepseek_api_key"),
             }
         if code in ("local_openai", "openai_compatible"):
-            use_saved = saved_backend == code
+            use_saved = saved_backend == code and active == code
             return {
                 "base_url": str((cfg.get("api_base_url") if use_saved else "") or preset["default_url"]).strip(),
                 "model": str((cfg.get("api_model") if use_saved else "") or preset["default_model"]).strip(),
-                "api_key": str(cfg.get("api_key") or "").strip() if use_saved else "",
+                "api_key": profiles.read_secret(cfg) if use_saved else "",
             }
         return {"base_url": "", "model": "", "api_key": ""}
 
+    def _current_model(self) -> str:
+        if self._cfg_model.currentIndex() < 0:
+            return ""
+        return str(self._cfg_model.currentData() or self._cfg_model.currentText() or "").strip()
+
     def _populate_model_picker(self, models: list[str], current_model: str = "") -> None:
+        """Model choices come only from a successful provider model-list request."""
         seen: list[str] = []
-        for m in models:
-            val = str(m or "").strip()
+        for value in models:
+            val = str(value or "").strip()
             if val and val not in seen:
                 seen.append(val)
-        self._cfg_model_picker.blockSignals(True)
-        self._cfg_model_picker.clear()
-        self._cfg_model_picker.addItem("快速选择模型...", "")
-        for m in seen:
-            self._cfg_model_picker.addItem(m, m)
-        if current_model and current_model in seen:
-            idx = self._cfg_model_picker.findData(current_model)
-            if idx >= 0:
-                self._cfg_model_picker.setCurrentIndex(idx)
-        self._cfg_model_picker.blockSignals(False)
+        previous = self._cfg_syncing
+        self._cfg_syncing = True
+        try:
+            self._cfg_model.clear()
+            for value in seen:
+                self._cfg_model.addItem(value, value)
+            if seen:
+                preferred = current_model if current_model in seen else seen[0]
+                idx = self._cfg_model.findData(preferred)
+                if idx >= 0:
+                    self._cfg_model.setCurrentIndex(idx)
+            else:
+                self._cfg_model.setPlaceholderText("请点击「获取模型」")
+        finally:
+            self._cfg_syncing = previous
 
     def _apply_backend_ui(self, backend: str, *, fill_fields: bool = True) -> None:
         code = str(backend or "ollama").strip().lower()
@@ -3198,15 +2734,20 @@ class DesktopMainWindow(QMainWindow):
         is_swarm = code in ("swarm", "disabled", "none")
         self._cfg_syncing = True
         try:
-            self._cfg_base_url.setEnabled(not is_swarm)
-            self._cfg_model.setEnabled(not is_swarm)
-            self._cfg_model_picker.setEnabled(not is_swarm)
-            self._fetch_models_btn.setEnabled(not is_swarm)
+            self._cfg_base_url.setEnabled(not is_swarm and code != "rules")
+            self._cfg_model.setEnabled(not is_swarm and code != "rules")
+            self._fetch_models_btn.setEnabled(not is_swarm and code != "rules")
             self._test_llm_btn.setEnabled(not is_swarm)
-            self._cfg_api_key.setEnabled(not is_swarm and code != "ollama")
-            self._cfg_key_toggle_btn.setEnabled(not is_swarm and code != "ollama")
+            self._cfg_api_key.setEnabled(not is_swarm and code not in ("ollama", "rules"))
+            self._cfg_key_toggle_btn.setEnabled(not is_swarm and code not in ("ollama", "rules"))
 
-            if is_swarm:
+            if code == "rules":
+                self._cfg_base_url.setPlaceholderText("无需服务地址")
+                self._cfg_api_key.setPlaceholderText("无需 API Key")
+                self._cfg_privacy_lbl.setText("🔒 " + preset["privacy_hint"])
+                self._apply_privacy_banner_style(code)
+                self._populate_model_picker(["local-rules"])
+            elif is_swarm:
                 self._cfg_base_url.setPlaceholderText("Swarm / 手动托管模式无需配置地址")
                 self._cfg_model.setPlaceholderText("自动巡检已关闭")
                 self._cfg_api_key.setPlaceholderText("无需 API Key")
@@ -3214,13 +2755,13 @@ class DesktopMainWindow(QMainWindow):
                 self._apply_privacy_banner_style("swarm")
                 self._populate_model_picker([])
             else:
-                self._cfg_base_url.setPlaceholderText(str(preset["default_url"]))
-                self._cfg_model.setPlaceholderText(str(preset["default_model"]))
+                self._cfg_base_url.setPlaceholderText(str(preset["default_url"]) or "填写服务商提供的 HTTPS 接口地址")
+                self._cfg_model.setPlaceholderText("请点击「获取模型」")
                 key_ph = {
                     "ollama": "本地 Ollama 无需填写 API Key",
-                    "deepseek": "输入 DeepSeek API Key（留空则读取 DEEPSEEK_API_KEY 环境变量）",
+                    "deepseek": "输入 DeepSeek API Key（官方文档地址 https://api.deepseek.com）",
                     "local_openai": "本地部署一般留空即可（可选）",
-                    "openai_compatible": "输入 API Key（留空读 OPENAI_API_KEY 环境变量）",
+                    "openai_compatible": "输入 API Key（仅官方地址可使用 OPENAI_API_KEY）",
                 }.get(code, "输入 API Key")
                 self._cfg_api_key.setPlaceholderText(key_ph)
                 if code in ("ollama", "local_openai"):
@@ -3241,48 +2782,133 @@ class DesktopMainWindow(QMainWindow):
                         if is_swarm
                         else {
                             "base_url": str(preset["default_url"]),
-                            "model": str(preset["default_model"]),
+                            "model": "",
                             "api_key": "",
                         }
                     )
                 self._cfg_base_url.setText(draft.get("base_url", ""))
-                self._cfg_model.setText(draft.get("model", ""))
                 self._cfg_api_key.setText(draft.get("api_key", ""))
-                if not is_swarm and preset:
-                    self._populate_model_picker(list(preset.get("suggested_models") or []), draft.get("model", ""))
+                models = self._provider_models.get(code) or []
+                if is_swarm:
+                    self._populate_model_picker([])
+                    self._cfg_model.setPlaceholderText("自动巡检已关闭")
+                elif code == "rules":
+                    self._populate_model_picker(["local-rules"])
+                elif models:
+                    self._populate_model_picker(models, draft.get("model", ""))
+                else:
+                    self._populate_model_picker([])
+                    saved_model = str(draft.get("model") or "").strip()
+                    if saved_model:
+                        self._cfg_model.setPlaceholderText(f"当前保存：{saved_model}；请点击「获取模型」重新验证")
             self._active_cfg_backend = code
+            self._cfg_key_toggle_btn.setChecked(False)
+            self._toggle_api_key_visibility()
         finally:
             self._cfg_syncing = False
+
+    def _store_current_draft(self, code: str | None = None, *, keep_saved_model: bool = False) -> None:
+        code = code or self._selected_backend()
+        draft = dict(self._provider_drafts.get(code, {}))
+        draft["base_url"] = self._cfg_base_url.text().strip()
+        draft["api_key"] = self._cfg_api_key.text().strip()
+        model = self._current_model()
+        if model:
+            draft["model"] = model
+        elif not keep_saved_model:
+            draft["model"] = ""
+        self._provider_drafts[code] = draft
+
+    def _on_cfg_model_changed(self, _index: int = -1) -> None:
+        if self._cfg_syncing:
+            return
+        model = self._current_model()
+        if model:
+            self._store_current_draft(keep_saved_model=True)
+            if not self._provider_drafts[self._selected_backend()].get("model"):
+                self._provider_drafts[self._selected_backend()]["model"] = model
+        self._cfg_dirty = True
+        self._describe_profile()
+
+    def _invalidate_models(self) -> None:
+        code = self._selected_backend()
+        self._provider_models.pop(code, None)
+        self._cfg_syncing = True
+        try:
+            self._cfg_model.clear()
+            self._cfg_model.setPlaceholderText("地址或密钥已变化，请重新点击「获取模型」")
+        finally:
+            self._cfg_syncing = False
+
+    def _on_endpoint_edited(self, *_args: Any) -> None:
+        if self._cfg_syncing:
+            return
+        code = self._selected_backend()
+        self._invalidate_models()
+        draft = dict(self._provider_drafts.get(code, {}))
+        draft.update(base_url=self._cfg_base_url.text().strip(), api_key=self._cfg_api_key.text().strip(), model="")
+        self._provider_drafts[code] = draft
+        self._cfg_dirty = True
+        self._describe_profile()
+
+    def _clear_changed_key(self, *_args):
+        if not self._cfg_syncing and self._cfg_api_key.text():
+            self._cfg_api_key.clear()
+            self._cfg_msg.setText("地址已修改，请重新填写该服务的密钥。")
+
+    def _run_saved_patrol(self):
+        if self._cfg_dirty:
+            self._cfg_msg.setText("当前为草稿，请先保存并启用，或放弃修改后使用原配置同步。")
+            return
+        self.request_patrol.emit()
+
+    def _describe_profile(self):
+        code=self._selected_backend()
+        url=self._cfg_base_url.text().strip()
+        model=self._current_model()
+        error=profiles.validate_profile(code,url,model)
+        label="草稿 · 尚未启用" if self._cfg_dirty else "已保存"
+        if code in profiles.PRESETS:
+            label+="　|　"+(error or profiles.target(code,url))
+        self._cfg_target.setText(label)
+        if self._cfg_dirty:
+            self._cfg_msg.setText(error or "测试仅发送示例请求。保存并启用后用于巡检。")
+        return error
+
+    def _ready_for_model(self, *, listing=False):
+        error=self._describe_profile()
+        code=self._selected_backend()
+        if not error and code not in ("rules", "swarm", "disabled", "none") and not listing:
+            model=self._current_model()
+            if not model:
+                error="请先点击「获取模型」，并从列表中选择模型（模型只能来自服务商实际返回的列表）。"
+            elif model not in (self._provider_models.get(code) or []):
+                error="模型必须来自「获取模型」返回的列表，请重新获取并选择。"
+        if not error:
+            settings=self._build_current_llm_settings()
+            if settings.get("requires_api_key") and not settings.get("api_key"):
+                error="请填写该服务的 API Key；若已保存密钥，请保留原密钥后再试。"
+        if error:
+            self._cfg_msg.setText(error)
+        return not error
 
     def _on_cfg_field_edited(self, *_args: Any) -> None:
         if self._cfg_syncing:
             return
-        code = self._selected_backend()
-        self._provider_drafts[code] = {
-            "base_url": self._cfg_base_url.text().strip(),
-            "model": self._cfg_model.text().strip(),
-            "api_key": self._cfg_api_key.text().strip(),
-        }
+        self._store_current_draft(keep_saved_model=True)
         self._cfg_dirty = True
+        self._describe_profile()
 
     def _on_backend_changed(self, _index: int = -1) -> None:
         if self._cfg_syncing:
             return
         old_code = self._active_cfg_backend
         if old_code:
-            self._provider_drafts[old_code] = {
-                "base_url": self._cfg_base_url.text().strip(),
-                "model": self._cfg_model.text().strip(),
-                "api_key": self._cfg_api_key.text().strip(),
-            }
+            self._store_current_draft(old_code, keep_saved_model=True)
         new_code = self._selected_backend()
         self._apply_backend_ui(new_code, fill_fields=True)
         self._cfg_dirty = True
-
-    def _on_model_picker_activated(self, index: int) -> None:
-        val = self._cfg_model_picker.itemData(index)
-        if isinstance(val, str) and val.strip():
-            self._cfg_model.setText(val.strip())
+        self._describe_profile()
 
     def _toggle_api_key_visibility(self) -> None:
         show = self._cfg_key_toggle_btn.isChecked()
@@ -3297,19 +2923,32 @@ class DesktopMainWindow(QMainWindow):
             return cfg
         self._cfg_syncing = True
         try:
-            for code in ("ollama", "deepseek", "local_openai", "openai_compatible"):
+            if force:
+                self._provider_models.clear()
+            active = profiles.active_profile(cfg)
+            for code in profiles.PRESETS:
                 if force or code not in self._provider_drafts:
                     self._provider_drafts[code] = self._extract_provider_fields(cfg, code)
+                    protected = (profiles.key_field(code) + "_protected" in cfg if code == active
+                                 else "protected" in cfg.get("model_profiles", {}).get(code, {}))
+                    self._unreadable_keys.discard(code)
+                    if protected and not self._provider_drafts[code].get("api_key"):
+                        self._unreadable_keys.add(code)
             backend_val = str(cfg.get("backend") or "ollama").strip().lower()
             if cfg.get("enabled") is False and backend_val not in ("swarm", "disabled", "none"):
                 backend_val = "swarm"
             if backend_val in ("disabled", "none"):
                 backend_val = "swarm"
+            if active in profiles.PRESETS and profiles.runtime_backend(active)==backend_val:
+                backend_val=active
             self._select_backend(backend_val)
             self._apply_backend_ui(backend_val, fill_fields=True)
             self._cfg_interval.setValue(int(cfg.get("interval_minutes", 60)))
             self._cfg_loaded_once = True
             self._cfg_dirty = False
+            self._describe_profile()
+            if force:
+                self._cfg_msg.setText("已重新载入生效配置。")
         finally:
             self._cfg_syncing = False
         return cfg
@@ -3317,9 +2956,9 @@ class DesktopMainWindow(QMainWindow):
     def _build_current_llm_settings(self) -> dict[str, Any]:
         backend = self._selected_backend()
         base_url = self._cfg_base_url.text().strip()
-        model = self._cfg_model.text().strip()
+        model = self._current_model()
         api_key = self._cfg_api_key.text().strip()
-        raw_cfg: dict[str, Any] = {"backend": backend}
+        raw_cfg: dict[str, Any] = {"backend": profiles.runtime_backend(backend)}
         if backend == "ollama":
             raw_cfg["ollama_url"] = base_url
             raw_cfg["model"] = model
@@ -3332,10 +2971,15 @@ class DesktopMainWindow(QMainWindow):
             raw_cfg["api_model"] = model
             raw_cfg["api_key"] = api_key
             raw_cfg["model"] = model
-        return resolve_llm_settings(raw_cfg)
+        settings = resolve_llm_settings(raw_cfg)
+        if not api_key and backend in self._unreadable_keys:
+            settings["api_key"] = ""
+        return settings
 
     def _start_fetch_models(self) -> None:
         if self._llm_models_thread and self._llm_models_thread.isRunning():
+            return
+        if not self._ready_for_model(listing=True):
             return
         settings = self._build_current_llm_settings()
         self._fetch_models_btn.setEnabled(False)
@@ -3345,20 +2989,46 @@ class DesktopMainWindow(QMainWindow):
         self._llm_models_thread.start()
 
     def _on_llm_models_finished(self, res: dict[str, Any]) -> None:
-        self._fetch_models_btn.setEnabled(self._selected_backend() not in ("swarm", "disabled", "none"))
+        code = self._selected_backend()
+        self._fetch_models_btn.setEnabled(code not in ("rules", "swarm", "disabled", "none"))
+        if self.sender() is not None and self.sender()._settings != self._build_current_llm_settings():
+            return
         models = [str(m).strip() for m in (res.get("models") or []) if str(m).strip()]
         if res.get("ok") and models:
-            cur = self._cfg_model.text().strip()
-            self._populate_model_picker(models, cur)
-            if not cur:
-                self._cfg_model.setText(models[0])
-            self._cfg_msg.setText(f"✅ 已获取到 {len(models)} 个可用模型，可在下拉框快速切换。")
+            self._provider_models[code] = models
+            preferred = str(self._provider_drafts.get(code, {}).get("model") or "").strip()
+            self._populate_model_picker(models, preferred)
+            selected = self._current_model()
+            self._provider_drafts.setdefault(code, {})["model"] = selected
+            self._cfg_dirty = True
+            self._describe_profile()
+            if preferred and preferred not in models:
+                self._cfg_msg.setText(
+                    f"✅ 已获取到 {len(models)} 个可用模型；原模型「{preferred}」不在服务商列表中，"
+                    f"已切换为「{selected}」。请核对后保存。"
+                )
+            else:
+                self._cfg_msg.setText(
+                    f"✅ 已获取到 {len(models)} 个可用模型，已选择「{selected}」。"
+                    "模型只能从列表中选择，不能手动填写。"
+                )
         else:
+            self._provider_models.pop(code, None)
+            self._cfg_syncing = True
+            try:
+                self._cfg_model.clear()
+                self._cfg_model.setPlaceholderText("获取模型失败，请根据下方提示修正后重试")
+            finally:
+                self._cfg_syncing = False
             err = str(res.get("error") or "未返回可用模型").strip()
-            self._cfg_msg.setText(f"⚠ 获取模型列表失败：{err}")
+            self._cfg_msg.setText(
+                f"⚠ 获取模型失败：{err} 已保存的配置未被修改；修正后请重新点击「获取模型」。"
+            )
 
     def _start_test_llm(self) -> None:
         if self._llm_test_thread and self._llm_test_thread.isRunning():
+            return
+        if not self._ready_for_model():
             return
         settings = self._build_current_llm_settings()
         self._test_llm_btn.setEnabled(False)
@@ -3369,75 +3039,53 @@ class DesktopMainWindow(QMainWindow):
 
     def _on_llm_test_finished(self, res: dict[str, Any]) -> None:
         self._test_llm_btn.setEnabled(self._selected_backend() not in ("swarm", "disabled", "none"))
-        models = [str(m).strip() for m in (res.get("models") or []) if str(m).strip()]
-        if models:
-            self._populate_model_picker(models, self._cfg_model.text().strip())
+        if self.sender() is not None and self.sender()._settings != self._build_current_llm_settings():
+            return
         latency = int(res.get("latency_ms") or 0)
         msg = str(res.get("message") or "").strip()
         if res.get("ok"):
             self._cfg_msg.setText(f"✅ 连接成功（{latency}ms）{(' · ' + msg) if msg else ''}")
         else:
-            self._cfg_msg.setText(f"❌ 连接失败：{msg or '请检查接口地址、模型名称与 API Key'}")
+            self._cfg_msg.setText(
+                f"❌ 连接失败：{msg or '请核对 API Key、接口地址，并重新点击「获取模型」选择可用模型。'}"
+            )
 
     def _save_worker_cfg(self) -> None:
         backend = self._selected_backend()
         enabled = backend not in ("swarm", "disabled", "none")
+        if enabled and not self._ready_for_model():
+            return
         preset = LLM_PROVIDER_PRESETS.get(backend) or LLM_PROVIDER_PRESETS["ollama"]
         base_url = self._cfg_base_url.text().strip()
-        model_in = self._cfg_model.text().strip()
+        model_in = self._current_model()
         api_key = self._cfg_api_key.text().strip()
 
         overrides: dict[str, Any] = {
+            "active_profile": backend,
             "enabled": enabled,
-            "backend": backend,
+            "backend": profiles.runtime_backend(backend),
             "interval_minutes": int(self._cfg_interval.value()),
         }
-        if not enabled:
-            overrides["model"] = ""
-        elif backend == "ollama":
-            url_val = base_url or str(preset["default_url"])
-            model_val = model_in or str(preset["default_model"])
-            overrides.update({"ollama_url": url_val, "model": model_val})
+        url_val = base_url or str(preset["default_url"])
+        if backend == "deepseek":
+            url_val = normalize_deepseek_base_url(url_val)
+        model_val = model_in or (str(preset["default_model"]) if backend == "rules" or not enabled else "")
+        if backend == "ollama":
+            overrides.update(ollama_url=url_val, model=model_val)
         elif backend == "deepseek":
-            url_val = base_url or str(preset["default_url"])
-            model_val = model_in or str(preset["default_model"])
-            overrides.update(
-                {
-                    "deepseek_url": url_val,
-                    "deepseek_model": model_val,
-                    "deepseek_api_key": api_key,
-                    "api_base_url": url_val,
-                    "api_model": model_val,
-                    "api_key": api_key,
-                    "model": model_val,
-                }
-            )
-        else:
-            url_val = base_url or str(preset["default_url"])
-            model_val = model_in or str(preset["default_model"])
-            overrides.update(
-                {
-                    "api_base_url": url_val,
-                    "api_model": model_val,
-                    "api_key": api_key,
-                    "model": model_val,
-                }
-            )
+            overrides.update(deepseek_url=url_val, deepseek_model=model_val, deepseek_api_key=api_key)
+        elif enabled and backend != "rules":
+            overrides.update(api_base_url=url_val, api_model=model_val, api_key=api_key)
 
-        cfg = load_or_create_worker_config(
-            config_path=self._get_worker_config_path(),
-            overrides=overrides,
-        )
+        try:
+            cfg = load_or_create_worker_config(config_path=self._get_worker_config_path(), overrides=overrides)
+        except (ValueError, OSError):
+            self._cfg_msg.setText("无法保存，请检查原配置、Windows 账户和密钥。原文件已保留。")
+            return
         if enabled:
-            self._provider_drafts[backend] = {
-                "base_url": overrides.get("ollama_url")
-                or overrides.get("deepseek_url")
-                or overrides.get("api_base_url")
-                or base_url,
-                "model": str(overrides.get("model") or model_in),
-                "api_key": api_key if backend != "ollama" else "",
-            }
+            self._provider_drafts[backend] = self._extract_provider_fields(cfg, backend)
         self._cfg_dirty = False
+        self._describe_profile()
         self._cfg_loaded_once = True
         if is_local_patrol_disabled(cfg):
             self._cfg_msg.setText("✅ 已保存：已切换为手动同步模式（自动定时同步已关闭）。")
@@ -3451,7 +3099,9 @@ class DesktopMainWindow(QMainWindow):
 
     def _refresh_service_status(self, cfg: dict[str, Any] | None = None) -> None:
         active_cfg = cfg if isinstance(cfg, dict) else load_or_create_worker_config(config_path=self._get_worker_config_path())
-        ok_5200 = _check_local_http("http://127.0.0.1:5200/api/health", timeout=0.6)
+        wechat = wechat_db_client.diagnose_wechat_connection(
+            worker_wechat_url(active_cfg), active_cfg.get("wechat_cli_dir", ""), timeout=0.6, worker_cfg=active_cfg)
+        self._svc_status_lbl.setToolTip(wechat["detail"] + " " + wechat["action_hint"])
         if is_local_patrol_disabled(active_cfg):
             patrol_status = "🤖 手动模式（自动同步已关闭）"
         else:
@@ -3460,23 +3110,44 @@ class DesktopMainWindow(QMainWindow):
             model_tag = eff["model"]
             qs = int(active_cfg.get("quiet_hours_start", 23))
             qe = int(active_cfg.get("quiet_hours_end", 6))
-            if backend == "ollama":
-                tags_url = f"{str(eff['base_url']).rstrip('/')}/api/tags"
-                ok_ollama = _check_local_http(tags_url, timeout=0.6)
-                engine_part = f"本地 Ollama ({model_tag}) · {'🟢运行中' if ok_ollama else '🟡按需拉起'}"
+            if backend == "rules":
+                engine_part = "内置规则 · 离线可用"
+            elif backend == "ollama":
+                state = test_llm_connection(eff, timeout_sec=0.6).get("engine_state")
+                label = {"ready": "运行中", "model_missing": "模型缺失"}.get(state, "未启动")
+                engine_part = f"本地 Ollama ({model_tag}) · {label}"
             elif backend == "deepseek":
                 key_tag = "🔑已配置密钥" if eff.get("api_key") else "⚠未配置密钥"
-                engine_part = f"DeepSeek API ({model_tag}) · {key_tag}"
+                if model_tag in ("deepseek-chat", "deepseek-reasoner"):
+                    engine_part = f"DeepSeek API ({model_tag}) · ⚠旧模型名，请在设置中重新获取模型"
+                else:
+                    engine_part = f"DeepSeek API ({model_tag}) · {key_tag}"
             elif backend == "local_openai":
-                engine_part = f"本地 OpenAI ({model_tag}) · {eff['base_url']}"
+                engine_part = f"本地 OpenAI ({model_tag})"
             else:
                 key_tag = "🔑已配置密钥" if eff.get("api_key") else "⚠未配置密钥"
                 engine_part = f"自定义 API ({model_tag}) · {key_tag}"
             patrol_status = f"{engine_part} · 静默 {qs:02d}:00–{qe:02d}:00"
         wc_port = int(self._wecom_port_spin.value()) if hasattr(self, "_wecom_port_spin") else 18796
         ok_wecom_cb = _check_local_http(f"http://127.0.0.1:{wc_port}/health", timeout=0.4)
+        wechat_text = wechat["title"]
+        if wechat.get("code") != "ready":
+            short_hint = {
+                "wechat_not_running": "请先登录 PC 微信 4.x 后重试",
+                "decrypt_failed": "请确认微信已登录且数据目录属于当前账号",
+                "account_unknown": "请在配置向导确认微信账号",
+                "db_not_decrypted": "请选择明文快照或启用本机微信自动读取",
+                "bundled_unavailable": "请重新安装只读组件或改用明文快照",
+                "live_query_failed": "请修复安装或改用明文快照",
+                "service_offline": "请启动本机只读服务或改用本机微信自动读取",
+                "cli_not_found": "请配置本机微信自动读取或明文快照",
+                "node_missing": "请重装应用或改用本机微信自动读取",
+                "port_occupied": "请检查本机服务端口占用",
+            }.get(str(wechat.get("code") or ""), str(wechat.get("action_hint") or ""))
+            if short_hint:
+                wechat_text = f"{wechat_text}（{short_hint}）"
         self._svc_status_lbl.setText(
-            f"实时状态：本地微信只读解码(5200) {'🟢在线' if ok_5200 else '🔴未启动'}   |   "
+            f"当前生效 · {wechat_text}   |   "
             f"企微回调({wc_port}) {'🟢在线' if ok_wecom_cb else '🟡按需/粘贴可用'}   |   {patrol_status}"
         )
 
@@ -3649,23 +3320,6 @@ class DesktopMainWindow(QMainWindow):
             self.data_changed.emit()
         return res
 
-    def _open_wecom_paste_dialog(self) -> None:
-        cb = QApplication.clipboard()
-        clip_txt = cb.text().strip() if cb is not None else ""
-        default_plat = "wechat" if (sys.platform == "darwin" and self._app_mode != "wecom") else "wecom"
-        dlg = WeComPasteDialog(
-            self,
-            initial_text=clip_txt if len(clip_txt) <= 4000 else "",
-            default_platform=default_plat,
-        )
-        dlg.setStyleSheet(build_theme_qss(self._theme_id))
-        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.raw_text():
-            self.ingest_wecom_pasted_text(
-                dlg.raw_text(),
-                chat_name=dlg.chat_name(),
-                source_platform=dlg.source_platform(),
-            )
-
     def import_qq_store(self, qq_db_path: Path | None = None) -> int:
         target: Path | None = Path(qq_db_path) if qq_db_path is not None else None
         if target is None:
@@ -3726,6 +3380,8 @@ class DesktopMainWindow(QMainWindow):
         title = str(info.get("release_title") or "").strip()
         ver_tag = f"v{latest}" if latest else (title or "最新版")
         self._update_banner_lbl.setText(f"发现新版本 {ver_tag} · 点此一键安全更新（自动保留 .env 与数据库）")
+        if getattr(sys, "frozen", False):
+            self._update_banner_lbl.setText(f"发现新版本 {ver_tag} · 查看发布页")
         self._update_banner.setVisible(True)
 
     def _on_update_check_finished(self, info: dict[str, Any], *, silent: bool = False) -> None:
@@ -3766,6 +3422,9 @@ class DesktopMainWindow(QMainWindow):
             self.start_apply_update()
 
     def start_apply_update(self) -> None:
+        if getattr(sys, "frozen", False):
+            self._open_release_page()
+            return
         if self._update_apply_thread and self._update_apply_thread.isRunning():
             return
         self._upd_apply_btn.setEnabled(False)
@@ -3818,21 +3477,7 @@ class DesktopMainWindow(QMainWindow):
 
     def _set_filter(self, key: str) -> None:
         self._filter = key
-        for k, b in self._m_filter_btns.items():
-            b.setProperty("active", k == key)
-            b.style().unpolish(b)
-            b.style().polish(b)
-        self.refresh_view()
-
-    def _set_platform_filter(self, platform: str) -> None:
-        key = str(platform or "all").strip().lower()
-        if key not in self._m_platform_btns:
-            key = "all"
-        self._platform_filter = key
-        for k, b in self._m_platform_btns.items():
-            b.setProperty("active", k == key)
-            b.style().unpolish(b)
-            b.style().polish(b)
+        select_button(self._m_filter_btns.items(), key)
         self.refresh_view()
 
     def _add_task(self) -> None:
@@ -3850,26 +3495,48 @@ class DesktopMainWindow(QMainWindow):
         )
         self._m_title.clear()
         self._m_deadline.clear()
+        self._set_filter("todo")
         self.data_changed.emit()
 
-    def _clear_done(self) -> None:
-        self.store.clear_completed_tasks()
-        self.data_changed.emit()
-
-    def _on_toggle(self, task_id: int, done: bool) -> None:
-        self.store.toggle_task(task_id, done)
-        self.data_changed.emit()
-
-    def _on_delete(self, task_id: int) -> None:
-        self.store.delete_task(task_id)
-        self.data_changed.emit()
-
-    def refresh_view(self) -> None:
-        raw_all = self.store.list_tasks(include_done=True)
-        all_tasks = sort_tasks_with_lead_time(raw_all) if self._sort_mode == "time" else raw_all
-        todo_cnt = sum(1 for t in all_tasks if t.status != "done")
-        done_cnt = sum(1 for t in all_tasks if t.status == "done")
-        high_cnt = sum(1 for t in all_tasks if t.status != "done" and t.priority == "high")
+    def refresh_view(self, *, snapshot=None) -> None:
+        if self._theme_id == "tju":
+            d = date.today()
+            self._heading_date.setText(f"{d.year}年{d.month}月{d.day}日   星期{'一二三四五六日'[d.weekday()]}")
+            self._heading.setText({"today":"今天", "inbox":"待确认", "archive":"归档与恢复"}.get(self._filter, "日常待办"))
+        from .campus.desktop import home
+        self._campus_info.setVisible(self._filter=="today")
+        if self._filter=="today":
+            for btn, label in zip(self._shortcuts, home(self.store)[:2]):
+                btn.setToolTip(label)
+                btn.setText(btn.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, max(220,(self.width()-350)//2)).replace("&","&&"))
+        hero = self._stack.currentIndex()==2 and (self._campus_section=="today" or self._campus_section.startswith(("handoff/", "task/")))
+        if self._campus_header.property("heroVisible")!=hero:
+            self._campus_header.setProperty("heroVisible",hero)
+            self._campus_header.update()
+        from .campus.desktop import SECTION_PARENT
+        current = "today" if self._filter=="today" else "tasks"
+        if self._stack.currentIndex()==2:
+            current = SECTION_PARENT.get(self._campus_section, "today")
+        elif self._stack.currentIndex()==1:
+            current = "sources"
+        for key,btn in {**self._campus_buttons, **self._view_buttons}.items():
+            selected = key==current
+            if btn.property("active")!=selected:
+                btn.setProperty("active",selected)
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
+        if self._stack.currentIndex() == 2:
+            # The embedded page owns its own list. Avoid rebuilding the hidden native one.
+            return
+        if snapshot:
+            all_tasks = snapshot[1] if self._sort_mode == "time" else snapshot[0]
+        else:
+            all_tasks = self.store.list_tasks(include_done=True)
+            if self._sort_mode == "time":
+                all_tasks = sort_tasks_with_lead_time(all_tasks)
+        todo_cnt = sum(1 for t in all_tasks if not t.finished)
+        done_cnt = sum(1 for t in all_tasks if t.finished)
+        high_cnt = sum(1 for t in all_tasks if not t.finished and t.priority == "high")
         total = len(all_tasks)
         pct = (done_cnt / total * 100.0) if total else 0.0
 
@@ -3879,64 +3546,18 @@ class DesktopMainWindow(QMainWindow):
         self._main_ring.set_percent(pct)
         self._kpi_ratio_lbl.setText(f"{done_cnt} / {total}")
 
-        if self._filter == "todo":
-            status_bucket = [t for t in all_tasks if t.status != "done"]
-        elif self._filter == "high":
-            status_bucket = [t for t in all_tasks if t.status != "done" and t.priority == "high"]
-        elif self._filter == "done":
-            status_bucket = [t for t in all_tasks if t.status == "done"]
-        else:
-            status_bucket = all_tasks
-
-        plat_counts = {"all": len(status_bucket), "wechat": 0, "qq": 0, "wecom": 0, "manual": 0}
-        for t in status_bucket:
-            plat = normalize_source_platform(
-                getattr(t, "source_platform", None),
-                source_bundle_id=t.source_bundle_id,
-                source_title=t.source_title,
-            )
-            if plat in plat_counts:
-                plat_counts[plat] += 1
-        for pkey, plabel in PLATFORM_FILTER_OPTIONS:
-            self._m_platform_btns[pkey].setText(f"{plabel} ({plat_counts.get(pkey, 0)})")
-
-        if self._platform_filter != "all":
-            raw_plat = self.store.list_tasks(include_done=True, source_platform=self._platform_filter)
-            plat_tasks = sort_tasks_with_lead_time(raw_plat) if self._sort_mode == "time" else raw_plat
-        else:
-            plat_tasks = all_tasks
-
-        kw = self._m_search.text().strip().lower()
-        visible = plat_tasks
-        if self._filter == "todo":
-            visible = [t for t in visible if t.status != "done"]
-        elif self._filter == "high":
-            visible = [t for t in visible if t.status != "done" and t.priority == "high"]
-        elif self._filter == "done":
-            visible = [t for t in visible if t.status == "done"]
+        visible = self._visible_tasks(all_tasks)
+        kw=self._m_search.text().strip().lower()
         if kw:
             visible = [t for t in visible if kw in (t.title + " " + t.detail + " " + t.source_title).lower()]
 
-        while self._m_list_lay.count() > 1:
-            item = self._m_list_lay.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.hide()
-                w.setParent(None)
-                w.deleteLater()
-
+        render_cards(self,self._m_list_lay,visible,TaskCardWidget)
         if not visible:
-            empty = QLabel("没有匹配的待办事项")
-            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            empty.setObjectName("MutedLabel")
-            empty.setStyleSheet("font-size: 14px; padding: 48px 0; background: transparent;")
-            self._m_list_lay.insertWidget(0, empty)
-        else:
-            for idx, t in enumerate(visible):
-                card = TaskCardWidget(t, compact=False, theme_id=self._theme_id)
-                card.toggled.connect(self._on_toggle)
-                card.deleted.connect(self._on_delete)
-                self._m_list_lay.insertWidget(idx, card)
+            other = self._filter == "today" and not kw and self._platform_filter == "all" and todo_cnt
+            self._empty_tasks_label.setText(
+                f"今天暂无安排。另有 {todo_cnt} 项待办，可在「全部任务」中查看。"
+                if other else "当前视图没有匹配的任务"
+            )
         self._m_list_lay.activate()
         self._m_list_host.adjustSize()
         self._m_list_host.updateGeometry()
@@ -3972,7 +3593,64 @@ class DesktopMainWindow(QMainWindow):
                 self._logs_lay.insertWidget(idx, row)
 
 
-class DesktopTodoController:
+class SingleInstanceGuard(QLocalServer):
+    show_requested = Signal()
+
+    def __init__(self, db_path):
+        super().__init__()
+        path = Path(db_path).resolve()
+        digest = hashlib.sha256(os.fsencode(os.path.normcase(path))).hexdigest()[:24]
+        self.name = "BeiyangWorkbench-" + digest
+        # Windows can create more than one listener for a named pipe. Serialize startup.
+        self.lock = QLockFile(str(path.with_name(self.name + ".lock")))
+        self.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+        self.newConnection.connect(self._receive)
+
+    def acquire(self):
+        if not self.lock.tryLock(1500):
+            raise OSError("工作台单实例检查未能获取启动锁")
+        try:
+            client = QLocalSocket()
+            client.connectToServer(self.name)
+            if client.waitForConnected(350):
+                loop = QEventLoop()
+                client.bytesWritten.connect(loop.quit)
+                QTimer.singleShot(500, loop, loop.quit)
+                if client.write(b"SHOW") != 4:
+                    raise OSError("工作台已在运行，唤醒请求未送达")
+                if client.bytesToWrite():
+                    loop.exec()
+                if client.bytesToWrite():
+                    raise OSError("工作台已在运行，唤醒请求超时")
+                client.disconnectFromServer()
+                return False
+            if os.name != "nt":
+                QLocalServer.removeServer(self.name)
+            if not self.listen(self.name):
+                raise OSError("工作台单实例监听失败")
+            return True
+        finally:
+            self.lock.unlock()
+
+    def _receive(self):
+        client = self.nextPendingConnection()
+        if client is None:
+            return
+
+        def read():
+            if client.bytesAvailable() >= 4:
+                if bytes(client.read(4)) == b"SHOW":
+                    self.show_requested.emit()
+                client.disconnectFromServer()
+
+        client.setReadBufferSize(4)
+        client.readyRead.connect(read)
+        client.disconnected.connect(client.deleteLater)
+        QTimer.singleShot(1500, client, client.abort)
+        read()
+
+
+class DesktopTodoController(DesktopControllerBase):
     """Coordinates DesktopMainWindow, FloatingMiniWidget, FloatingPillWidget, tray & live DB watch."""
 
     def __init__(
@@ -3993,13 +3671,14 @@ class DesktopTodoController:
             app_mode=self.app_mode,
         )
         self.floating_widget = FloatingMiniWidget(self.store, app_mode=self.app_mode)
+        self.floating_widget.worker_path = self.main_window._get_worker_config_path()
         self.pill_widget = FloatingPillWidget(app_mode=self.app_mode)
         self._patrol_thread: PatrolWorkerThread | None = None
         self._last_db_sig: tuple[Any, ...] = ()
 
         # Wire mode switches
         self.floating_widget.switch_to_main.connect(self.show_main)
-        self.floating_widget.collapse_to_pill.connect(self.show_pill)
+        self.floating_widget.collapse_to_pill.connect(self._collapse_floating)
         self.main_window.switch_to_floating.connect(self.show_floating)
         self.main_window.switch_to_pill.connect(self.show_pill)
         self.pill_widget.clicked_expand.connect(self.show_floating)
@@ -4032,26 +3711,128 @@ class DesktopTodoController:
             )
 
         self._setup_tray()
+        self.main_window.open_personal = self.floating_widget.open_personal = self.open_personal
+        self.main_window.open_task_detail = self.floating_widget.open_task_detail = self.open_task_detail
+        self._shutting_down = False
         self._apply_theme(self.main_window.current_theme())
         self.refresh_all()
 
         # Live DB watch every 2.5 seconds
         self._watch_timer = QTimer()
         self._watch_timer.setInterval(2500)
-        self._watch_timer.timeout.connect(self._poll_db_changes)
+        self._watch_timer.timeout.connect(self._watch)
         self._watch_timer.start()
+        from .actions import ActionService
+        from .handoffs import Monitor
+        actions = ActionService(self.store.service)
+        actions.recover()
+        self._handoff_monitor = Monitor(actions)
+        self._clock = QTimer(self.main_window)
+        self._clock.timeout.connect(lambda: self._timer_call("提醒刷新", self.clock_tick))
+        self._clock.start(30000)
+        self._reminder_target = None
+        if self.tray:
+            self.tray.messageClicked.connect(self.open_reminder)
 
         # Built-in background AI patrol timer (respects auto_worker.json interval_minutes)
         self._auto_patrol_timer = QTimer()
         self._auto_patrol_timer.timeout.connect(self.trigger_patrol)
         self._sync_patrol_timer_interval()
+        QApplication.instance().aboutToQuit.connect(self.shutdown)
+
+    def _watch(self):
+        self._timer_call("引擎配置", self._poll_worker_config)
+        self._timer_call("数据刷新", self._poll_db_changes)
+        self._timer_call("成果监控", self._handoff_monitor.tick)
+        self._timer_call("页面保活", self._ensure_embedded_web_alive)
+
+    def _ensure_embedded_web_alive(self):
+        from .workbench_cli import is_web_entry_live
+
+        view = getattr(self.main_window, "_campus_web", None)
+        if view is None or not hasattr(view, "recovery"):
+            return
+        recovery = view.recovery
+        if recovery.closed or not recovery.address or recovery.retry.isActive():
+            return
+        if not is_web_entry_live(self.store.db_path):
+            recovery.force = True
+            recovery.reload()
+
+    def _timer_call(self, label, fn):
+        if self._shutting_down:
+            return
+        try:
+            fn()
+        except Exception as exc:
+            self._last_db_sig = ()
+            self.main_window._sync_stamp.setText(f"{label}异常 · {type(exc).__name__}")
+
+    def shutdown(self):
+        from .workbench_cli import close_web
+
+        if self._shutting_down:
+            return
+        self._shutting_down = True
+        for timer in (self._watch_timer, self._clock, self._auto_patrol_timer, self.floating_widget.focus_panel.timer):
+            timer.stop()
+        for thread in (
+            self._patrol_thread,
+            getattr(self.main_window, "_paste_thread", None),
+            getattr(self.floating_widget, "_paste_thread", None),
+        ):
+            if thread and thread.isRunning():
+                thread.requestInterruption()
+                if not thread.wait(1200):
+                    logging.warning("后台任务尚未结束")
+        view = getattr(self.main_window, "_campus_web", None)
+        if view is not None:
+            del self.main_window._campus_web
+            try:
+                view.recovery.close()
+                view.stop()
+                view.close()
+                self.main_window._stack.removeWidget(view)
+                view.deleteLater()
+            except RuntimeError as exc:
+                logging.warning("内嵌页面已关闭 %s", type(exc).__name__)
+        close_web(self.store.db_path)
+        if self.tray:
+            self.tray.hide()
+
+    def open_task_detail(self, ref):
+        self._initial_campus = False
+        self.show_main()
+        try:
+            return self.main_window.show_campus("task/" + self.store.service.get(ref).task_uuid)
+        except (ImportError, RuntimeError, OSError) as exc:
+            logging.warning("内嵌详情不可用 %s", type(exc).__name__)
+            return False
 
     def _apply_theme(self, theme_id: str) -> None:
         self.floating_widget.set_theme(theme_id)
         self.pill_widget.set_theme(theme_id)
+        if self.tray:
+            self.tray.setIcon(self.main_window.windowIcon())
+
+    def _poll_worker_config(self):
+        path = self.main_window._get_worker_config_path()
+        if not path.is_file():
+            return
+        st = path.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+        if sig != self._worker_mtime:
+            self._sync_patrol_timer_interval()
+            if not self.main_window._cfg_dirty:
+                cfg = self.main_window._load_worker_cfg(force=True)
+                if self.main_window._stack.currentIndex() == 1:
+                    self.main_window._refresh_service_status(cfg)
 
     def _sync_patrol_timer_interval(self) -> None:
-        cfg = load_or_create_worker_config()
+        path = self.main_window._get_worker_config_path()
+        cfg = load_or_create_worker_config(path)
+        st = path.stat() if path.is_file() else None
+        self._worker_mtime = (st.st_mtime_ns, st.st_size) if st else None
         if is_local_patrol_disabled(cfg):
             if self._auto_patrol_timer.isActive():
                 self._auto_patrol_timer.stop()
@@ -4062,140 +3843,105 @@ class DesktopTodoController:
             self._auto_patrol_timer.start()
 
     def _setup_tray(self) -> None:
-        self.tray: QSystemTrayIcon | None = None
-        if not QSystemTrayIcon.isSystemTrayAvailable():
-            return
-        tray = QSystemTrayIcon(make_app_icon())
-        is_hybrid = self.app_mode == "hybrid"
-        is_wecom = self.app_mode == "wecom"
-        tray.setToolTip(
-            "微信 + QQ + 企微 待办工作台 · 桌面软件与浮窗"
-            if is_hybrid
-            else ("企业微信实时待办 · 桌面软件与浮窗" if is_wecom else "微信实时待办 · 桌面软件与浮窗")
-        )
-        menu = QMenu()
-        a_both = QAction("同时显示软件与小浮窗", menu)
-        a_both.triggered.connect(self.show_both)
-        a_float = QAction("显示置顶小浮窗", menu)
-        a_float.triggered.connect(self.show_floating)
-        a_main = QAction("打开完整桌面软件", menu)
-        a_main.triggered.connect(self.show_main)
-        a_pill = QAction("缩为边缘悬浮球", menu)
-        a_pill.triggered.connect(self.show_pill)
-        a_recenter = QAction("居中找回软件与浮窗", menu)
-        a_recenter.triggered.connect(self.recenter_windows)
-        a_patrol = QAction(
-            "立即同步微信+QQ+企微待办"
-            if is_hybrid
-            else ("立即同步企业微信待办" if is_wecom else "立即同步微信待办"),
-            menu,
-        )
-        a_patrol.triggered.connect(self.trigger_patrol)
-        a_quit = QAction("退出", menu)
-        a_quit.triggered.connect(QApplication.quit)
-
-        for act in (a_both, a_float, a_main, a_pill, a_recenter):
-            menu.addAction(act)
-        menu.addSeparator()
-        menu.addAction(a_patrol)
-        menu.addSeparator()
-        menu.addAction(a_quit)
-
-        tray.setContextMenu(menu)
-        tray.activated.connect(self._on_tray_click)
-        tray.show()
-        self.tray = tray
-
-    def _on_tray_click(self, reason: QSystemTrayIcon.ActivationReason) -> None:
-        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
-            if self.floating_widget.isVisible():
-                self.floating_widget.raise_()
-                self.floating_widget.activateWindow()
-            else:
-                self.show_floating()
+        name = {"hybrid": "微信 + QQ + 企微 待办工作台", "wecom": "企业微信实时待办"}.get(
+            self.app_mode, "微信实时待办")
+        source = {"hybrid": "微信+QQ+企微", "wecom": "企业微信"}.get(self.app_mode, "微信")
+        self._install_tray(make_app_icon, name + " · 桌面软件与浮窗", (
+            ("同时显示软件与小浮窗", self.show_both), ("显示置顶小浮窗", self.show_floating),
+            ("打开完整桌面软件", self.show_main), ("缩为边缘悬浮球", self.show_pill),
+            ("居中找回软件与浮窗", self.recenter_windows), None, (f"立即同步{source}待办", self.trigger_patrol),
+        ))
 
     def _db_signature(self) -> tuple[Any, ...]:
+        from sqlite3 import Error as DatabaseError
+
         db_p = self.store.db_path
         wal_p = Path(str(db_p) + "-wal")
-        out: list[Any] = []
+        seq = 0
+        try:
+            with self.store._connect() as conn:
+                row = conn.execute("SELECT seq FROM local_version WHERE id=1").fetchone()
+                seq = int(row[0]) if row else 0
+        except (OSError, DatabaseError):
+            seq = 0
+        out: list[Any] = [seq]
         for p in (db_p, wal_p):
             st = p.stat() if p.is_file() else None
             out.append(st.st_mtime if st else 0.0)
             out.append(st.st_size if st else 0)
         return tuple(out)
 
-    def _poll_db_changes(self) -> None:
-        sig = self._db_signature()
-        if sig != self._last_db_sig:
-            self._last_db_sig = sig
-            self.refresh_all()
+    def open_personal(self,ref):
+        self._initial_campus=False
+        self.show_main()
+        self.main_window.show_campus("handoff/"+ref)
+
+    def open_reminder(self):
+        target, self._reminder_target = self._reminder_target, None
+        self.show_main()
+        if target and target != "reminders":
+            show_details(self.main_window, target)
+        else:
+            self.main_window.show_campus("reminders")
+
+    def clock_tick(self):
+        if not self.store.db_path.exists():
+            self._clock.stop()
+            return
+        from datetime import date
+        today = date.today()
+        if getattr(self, "_retention_checked", None) != today:
+            from .ingestion import purge_expired
+            with self.store._connect() as db:
+                purge_expired(db)
+            self._retention_checked = today
+        self.refresh_all()
+        if not (self.tray and self.tray.isVisible() and self.tray.supportsMessages()):
+            return
+        engine = self.store.service.reminders
+        events = engine.claim_due()
+        if not events:
+            return
+        first = events[0]
+        ids = [item["id"] for item in events]
+        target = first["task_id"] if len(events) == 1 else None
+        # Qt's messageClicked signal carries no id. An outstanding notification
+        # with another target makes a subsequent click ambiguous.
+        if not target or self._reminder_target not in (None, target):
+            target = "reminders"
+        title, body = first["label"], first["title"] + " · " + first["suggestion"]
+        if len(events) > 1:
+            title, body = "提醒中心", f"有 {len(events)} 条提醒，点击集中查看"
+        try:
+            sent = self.tray.showMessage(title, body) is not False
+        except (RuntimeError, OSError):
+            sent = False
+        if not sent:
+            engine.mark_failed(ids, first["lease"])
+            return
+        self._reminder_target = target
+        engine.mark_delivered(ids, first["lease"])
 
     def refresh_all(self) -> None:
-        self._last_db_sig = self._db_signature()
-        tasks = self.store.list_tasks(include_done=False)
-        self.pill_widget.set_todo_count(len(tasks))
-        self.floating_widget.refresh_view()
-        self.main_window.refresh_view()
-
-    def recenter_windows(self) -> None:
-        """Bring main window, floating widget, and pill back to comfortable, easy-to-click positions."""
-        screen = QApplication.primaryScreen()
-        if screen is not None:
-            geo = screen.availableGeometry()
-            fw = min(self.floating_widget.width(), max(self.floating_widget.MIN_SIZE[0], geo.width() - 96))
-            fh = min(self.floating_widget.height(), max(self.floating_widget.MIN_SIZE[1], geo.height() - 96))
-            self.floating_widget.resize(fw, fh)
-            self.floating_widget.move(
-                geo.left() + max(48, (geo.width() - fw) // 2),
-                geo.top() + max(48, (geo.height() - fh) // 2),
-            )
-            self.floating_widget._save_ui_state()
-            self.pill_widget.move(
-                max(geo.left() + 48, geo.right() - self.pill_widget.width() - 64),
-                max(geo.top() + 96, geo.top() + int(geo.height() * 0.22)),
-            )
-            mw, mh = self.main_window.width(), self.main_window.height()
-            self.main_window.move(
-                geo.left() + max(32, (geo.width() - mw) // 2),
-                geo.top() + max(32, (geo.height() - mh) // 2),
-            )
-        self.show_both()
-
-    def show_floating(self) -> None:
-        self.pill_widget.hide()
-        screen = QApplication.primaryScreen()
-        if screen is not None:
-            self.floating_widget.ensure_inside_screen(screen.availableGeometry(), margin=36)
-        self.floating_widget.refresh_view()
-        self.floating_widget.show()
-        self.floating_widget.raise_()
-        self.floating_widget.activateWindow()
+        signature = self._db_signature()
+        tasks = self.store.list_tasks(include_done=True)
+        snapshot = tasks, sort_tasks_with_lead_time(tasks)
+        self.pill_widget.set_todo_count(sum(t.decision == "accepted" and not t.finished for t in tasks))
+        self.floating_widget.refresh_view(snapshot=snapshot)
+        self.main_window.refresh_view(snapshot=snapshot)
+        self._last_db_sig = signature
+        if hasattr(self.main_window, "_campus_web"):
+            self.main_window._campus_web.page().runJavaScript("window.dispatchEvent(new Event('bridge-sync'))")
 
     def show_main(self) -> None:
-        self.pill_widget.hide()
-        self.main_window.refresh_view()
-        self.main_window.show()
-        self.main_window.raise_()
-        self.main_window.activateWindow()
-
-    def show_both(self) -> None:
-        self.pill_widget.hide()
-        self.refresh_all()
-        self.main_window.show()
-        self.floating_widget.show()
-        self.floating_widget.raise_()
-
-    def show_pill(self) -> None:
-        self.floating_widget.hide()
-        self.main_window.hide()
-        self.pill_widget.show()
-        self.pill_widget.raise_()
+        if getattr(self, "_initial_campus", False):
+            self._initial_campus = False
+            self.main_window.show_campus("today")
+        super().show_main()
 
     def trigger_patrol(self, force_refresh: bool = False, lookback_hours: int = 0) -> None:
-        if self._patrol_thread is not None and self._patrol_thread.isRunning():
+        if self._shutting_down or self._patrol_thread is not None:
             return
-        self.floating_widget.set_patrol_busy(True)
-        self.main_window.set_patrol_busy(True)
         t = PatrolWorkerThread(
             force_refresh=force_refresh,
             lookback_hours=lookback_hours,
@@ -4204,15 +3950,55 @@ class DesktopTodoController:
             worker_config_path=self.main_window._get_worker_config_path(),
             hybrid_config_path=self.main_window._get_hybrid_config_path(),
         )
-        t.finished_result.connect(self._on_patrol_done)
+        t.finished_result.connect(self._on_patrol_done, Qt.ConnectionType.QueuedConnection)
+        t.progress_update.connect(self._on_patrol_progress, Qt.ConnectionType.QueuedConnection)
+        t.finished.connect(self._patrol_finished, Qt.ConnectionType.QueuedConnection)
         self._patrol_thread = t
-        t.start()
+        self._set_patrol_busy(True)
+        self._on_patrol_progress("正在启动同步…")
+        try:
+            t.start()
+        except RuntimeError:
+            self._patrol_finished()
+            raise
+
+    def _on_patrol_progress(self, text: str) -> None:
+        if self._shutting_down or not text:
+            return
+        self.main_window._sync_stamp.setText(text)
+        self.floating_widget._banner.setText(f"● {text}")
+
+    def _set_patrol_busy(self, busy):
+        self.floating_widget.set_patrol_busy(busy)
+        self.main_window.set_patrol_busy(busy)
+
+    def _patrol_finished(self):
+        thread, self._patrol_thread = self._patrol_thread, None
+        if thread:
+            thread.deleteLater()
+        self._set_patrol_busy(False)
 
     def _on_patrol_done(self, res: dict[str, Any]) -> None:
-        self.floating_widget.set_patrol_busy(False)
-        self.main_window.set_patrol_busy(False)
+        try:
+            if not self._shutting_down:
+                self._report_patrol(res)
+        except Exception as exc:
+            self.main_window._sync_stamp.setText(f"同步刷新异常 · {type(exc).__name__}")
+        finally:
+            self._set_patrol_busy(False)
+
+    def _report_patrol(self, res):
+        window = self.main_window
+        partial = res.get("partial") or res.get("partial_failure")
+        status = "部分同步" if partial else "同步完成" if res.get("ok") else "同步异常"
+        if res.get("skipped"):
+            status = "已跳过"
+        pending = int(res.get("pending") or (res.get("wechat") or {}).get("pending") or 0)
+        suffix = f" · 尚余{pending}条" if pending > 0 and not res.get("skipped") else ""
+        window._sync_stamp.setText(f"{status} {datetime.now():%m-%d %H:%M}{suffix}")
         self.refresh_all()
-        if self.tray is not None:
+        if self.tray is not None and not self.store.service.reminders.quiet(datetime.now()):
+            self._reminder_target = "reminders"
             is_hybrid = self.app_mode == "hybrid"
             is_wecom = self.app_mode == "wecom"
             title = (
@@ -4234,9 +4020,9 @@ class DesktopTodoController:
                     if completed:
                         parts.append(f"自动画勾 {completed} 条已完成")
                     msg = "、".join(parts) + "！" if parts else "本轮同步完成，暂无新增或自动画勾待办。"
-                self.tray.showMessage(title, msg, make_app_icon(), 3500)
+                self.tray.showMessage(title, msg, self.main_window.windowIcon(), 3500)
             else:
-                self.tray.showMessage(title, str(res.get("error") or "同步失败"), make_app_icon(), 4000)
+                self.tray.showMessage(title, str(res.get("error") or "同步失败"), self.main_window.windowIcon(), 4000)
 
 
 # Backwards-compatible controller alias
@@ -4260,9 +4046,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-autostart-backend", action="store_true")
     args = parser.parse_args(argv)
 
-    if not args.no_autostart_backend and args.app != "wecom":
-        ensure_background_wechat_service()
-
+    if not QApplication.instance():
+        QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName(
         "微信 + QQ + 企微 待办工作台"
@@ -4276,7 +4061,32 @@ def main(argv: list[str] | None = None) -> int:
     )
     app.setStyleSheet(build_theme_qss(saved_theme))
 
-    controller = DesktopTodoController(app_mode=args.app)
+    store = InboxStore()
+    guard = None
+    if app.platformName() != "offscreen" and os.getenv("WECHAT_BRIDGE_ALLOW_MULTI_INSTANCE") != "1":
+        guard = SingleInstanceGuard(store.db_path)
+        if not guard.acquire():
+            return 0
+        app.aboutToQuit.connect(guard.close)
+    if not args.no_autostart_backend and args.app != "wecom":
+        ensure_background_wechat_service()
+    controller = DesktopTodoController(store=store, app_mode=args.app)
+    if guard is not None:
+        def wake():
+            controller.show_floating()
+            if controller.main_window.isMinimized():
+                controller.main_window.showNormal()
+            controller.show_main()
+
+        guard.show_requested.connect(wake)
+    from .campus.connections import sessions
+    sessions(controller.store.service).startup()
+    if args.app=="hybrid" and saved_theme=="tju":
+        if args.mode in ("widget","pill"):
+            controller._initial_campus=True
+        else:
+            controller.main_window.show_campus("today")
+    controller.main_window.theme_changed.connect(lambda tid: app.setStyleSheet(build_theme_qss(tid)))
     if args.mode == "widget":
         controller.show_floating()
     elif args.mode in ("window", "desktop"):

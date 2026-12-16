@@ -289,7 +289,7 @@ def detect_local_targets() -> list[TargetConfig]:
     targets.append(
         TargetConfig(
             id="obsidian_vault",
-            name=f"Obsidian 知识库" + (f" ({vaults[0]['name']})" if vaults else ""),
+            name="Obsidian 知识库" + (f" ({vaults[0]['name']})" if vaults else ""),
             kind="obsidian",
             enabled=bool(primary_vault),
             mode="obsidian",

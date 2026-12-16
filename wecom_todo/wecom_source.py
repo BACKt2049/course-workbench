@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from bridge.source_status import FetchBatch
 from .config import WeComConfig, discover_wxwork_accounts, load_wecom_config
 from .wecom_callback import WeComInboxStore
 from .wecom_local_db import WeComDropReader, WeComLocalDBReader
@@ -231,53 +232,44 @@ class WeComMessageSource:
         lim = max(1, int(limit or 500))
         mode = self.mode
 
-        raw_records: list[dict[str, Any]] = []
+        batch = FetchBatch[WeComMessage]()
         used_sources: list[str] = []
-        notes: list[str] = []
-
-        want_callback = mode in ("auto", "callback")
-        want_drop = mode in ("auto", "drop")
-        want_local_db = mode in ("auto", "local_db")
-        want_uia = (mode == "uia") or (mode == "auto" and self.config.uia_enabled)
-
-        if want_callback:
-            store = self._get_inbox_store(create_if_missing=False)
-            if store is not None:
-                cb_recs = store.fetch_messages(since_ts=since_val, limit=lim)
-                if cb_recs:
-                    used_sources.append("wecom_callback")
-                    raw_records.extend(cb_recs)
-
-        if want_drop:
-            drop_reader = self._make_drop_reader()
-            drop_recs = drop_reader.fetch_recent_messages(since_ts=since_val, limit=lim)
-            if drop_recs:
-                used_sources.append("wecom_drop")
-                raw_records.extend(drop_recs)
-
-        if want_local_db:
-            local_reader = self._make_local_reader()
+        raw_count = 0
+        for path in ("callback", "drop", "local_db", "uia"):
+            if mode not in ("auto", path) or (path == "uia" and mode == "auto" and not self.config.uia_enabled):
+                continue
             try:
-                db_recs = local_reader.fetch_recent_messages(since_ts=since_val, limit=lim)
-                if db_recs:
-                    used_sources.append("wecom_local_db")
-                    raw_records.extend(db_recs)
+                if path == "callback":
+                    store = self._get_inbox_store(create_if_missing=False)
+                    if store is None:
+                        if mode == "callback":
+                            raise FileNotFoundError()
+                        continue
+                    rows = store.fetch_messages(since_ts=since_val, limit=lim)
+                elif path == "uia":
+                    rows, info = capture_wecom_uia_snapshot()
+                    if not info.get("ok"):
+                        raise ConnectionError()
+                else:
+                    reader = self._make_drop_reader() if path == "drop" else self._make_local_reader()
+                    rows = reader.fetch_recent_messages(since_ts=since_val, limit=lim)
+                    if isinstance(rows, FetchBatch):
+                        batch.failures.extend(rows.failures)
+                        if not rows.completed and not rows:
+                            if path == "drop" and mode == "drop" and not Path(self.config.drop_dir).is_dir():
+                                raise FileNotFoundError()
+                            continue
+                raw_count += len(rows)
+                if rows:
+                    used_sources.append("wecom_" + path)
+                batch.extend(WeComMessage.from_dict(row) for row in rows)
+                batch.completed += 1
             except Exception as exc:
-                notes.append(f"local_db: {exc}")
+                batch.fail(path, exc)
 
-        if want_uia:
-            uia_recs, uia_meta = capture_wecom_uia_snapshot()
-            if uia_recs:
-                used_sources.append("wecom_uia")
-                raw_records.extend(uia_recs)
-            elif uia_meta.get("hint"):
-                notes.append(str(uia_meta["hint"]))
-
-        # Deduplicate cleanly by msg_id and secondary content fingerprint
         by_id: dict[str, WeComMessage] = {}
         seen_fp: set[str] = set()
-        for rec in raw_records:
-            msg = WeComMessage.from_dict(rec)
+        for msg in batch:
             if not msg.text:
                 continue
             if since_val > 0 and msg.timestamp > 0 and msg.timestamp < since_val:
@@ -301,13 +293,14 @@ class WeComMessageSource:
             else ("wecom_merged" if len(used_sources) > 1 else f"wecom_{mode}")
         )
         meta: dict[str, Any] = {
-            "ok": True,
+            **batch.meta,
             "platform": "wecom",
             "mode": mode,
             "source_mode": resolved_source,
             "sources_used": used_sources,
             "raw_count": len(result),
-            "notes": notes,
+            "truncated": len(merged) > lim or raw_count >= lim,
+            "notes": batch.failures.copy(),
         }
         return result, meta
 
@@ -318,12 +311,14 @@ class WeComMessageSource:
         store_counts: dict[str, int] = {}
 
         store = self._get_inbox_store(create_if_missing=False)
-        if store is not None:
+        if store is not None and self.mode in ("callback","auto"):
             for item in store.list_sessions(limit=lim):
                 cid = str(item["chat_id"])
                 sessions[cid] = dict(item)
                 store_counts[cid] = int(item.get("message_count") or 0)
 
+        if self.mode=="callback":
+            return sorted(sessions.values(),key=lambda s:int(s.get("last_ts") or 0),reverse=True)[:lim]
         msgs, _meta = self.fetch_recent_messages(since_ts=0, limit=max(lim * 5, 300))
         fetched_counts: dict[str, int] = {}
         for m in msgs:

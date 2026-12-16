@@ -7,6 +7,7 @@ import os
 import threading
 import urllib.error
 import urllib.request
+from .http_client import local_opener
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
 
@@ -119,7 +120,7 @@ def send_ipc_request(port: int, token: str, endpoint: str, payload: dict[str, An
         },
         method="POST",
     )
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = local_opener()
     try:
         with opener.open(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")

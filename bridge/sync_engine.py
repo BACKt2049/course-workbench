@@ -16,7 +16,7 @@ from .parser import ParsedBundle, build_bundle
 from .storage import InboxStore, SyncLogRecord, TaskItem
 from .wechat_db_client import (
     WATERMARKS_PATH,
-    WeChatDBClient,
+    WeChatDBClient, open_wechat_reader,
     pull_incremental_wechat_bundles,
 )
 
@@ -300,23 +300,31 @@ def run_progress_sync(
 
     ingested_wechat: list[ParsedBundle] = []
     wechat_msgs_pulled = 0
+    rule_tasks = []
     if explicit_bundles is None and bool(config.data.get("wechat_db_enabled", True)):
-        db_url = str(config.data.get("wechat_db_url") or f"http://127.0.0.1:{int(config.data.get('wechat_db_port', 5200))}")
-        db_client = wechat_db_client or WeChatDBClient(base_url=db_url)
-        ingested_wechat, db_meta = pull_incremental_wechat_bundles(
-            db_client,
-            store,
-            watch_sessions=list(config.data.get("wechat_db_watch_sessions") or []),
-            max_sessions=int(config.data.get("wechat_db_max_sessions", 8)),
-            lookback_hours=int(config.data.get("wechat_db_initial_lookback_hours", 24)),
-            do_refresh=bool(config.data.get("wechat_db_refresh_on_sync", True)),
-            bundles_root=bundles_root,
-            watermarks_path=watermarks_path,
-            on_progress=emit,
-        )
-        wechat_msgs_pulled = int(db_meta.get("messages_pulled") or 0)
-        if ingested_wechat:
-            emit(f"直连微信库拉取到 {len(ingested_wechat)} 个会话共 {wechat_msgs_pulled} 条新消息。")
+        try:
+            db_client = wechat_db_client or open_wechat_reader(bridge_cfg=config)
+        except ValueError:
+            db_client = None
+        if db_client is not None:
+            ingested_wechat, db_meta = pull_incremental_wechat_bundles(
+                db_client,
+                store,
+                watch_sessions=list(config.data.get("wechat_db_watch_sessions") or []),
+                max_sessions=int(config.data.get("wechat_db_max_sessions", 8)),
+                lookback_hours=int(config.data.get("wechat_db_initial_lookback_hours", 24)),
+                do_refresh=bool(config.data.get("wechat_db_refresh_on_sync", True)),
+                bundles_root=bundles_root,
+                watermarks_path=watermarks_path,
+                on_progress=emit,
+            )
+            wechat_msgs_pulled = int(db_meta.get("messages_pulled") or 0)
+            if ingested_wechat:
+                from .extraction import run_queue
+                report = run_queue(store,{"account_key":db_meta["account_key"]},
+                                   {"backend":"rules","model":"offline","legacy_only":True},None,None)
+                rule_tasks = [store.service.get(item["id"]) for item in report["added_tasks"]]
+                emit(f"直连微信库拉取到 {len(ingested_wechat)} 个会话共 {wechat_msgs_pulled} 条新消息。")
 
     watch_dirs = list(config.data.get("sync_watch_dirs") or [])
     ingested_watch = scan_watch_folders(watch_dirs, store, bundles_root=bundles_root, seen_path=seen_path)
@@ -330,33 +338,37 @@ def run_progress_sync(
     else:
         last_sync = store.get_last_sync_time()
         since_bundles = store.get_bundles_since(last_sync, limit=15)
-        seen_ids = {b.bundle_id for b in ingested_wechat}
-        target_bundles = list(ingested_wechat) + [b for b in since_bundles if b.bundle_id not in seen_ids]
+        target_bundles = list(since_bundles)
         # On manual sync, if no brand-new bundles arrived, inspect the latest 5 bundles to catch missed items
         if not target_bundles and trigger_type == "manual":
             target_bundles = store.get_bundles_since("", limit=5)
 
+    # Old automatic bundles have no stable account binding. Never replay them to an agent.
+    if explicit_bundles is None:
+        target_bundles = [b for b in target_bundles if b.source != "wechat_db"]
     existing_tasks = store.list_tasks(include_done=True)
     open_count = sum(1 for t in existing_tasks if t.status == "todo")
 
     if not target_bundles:
-        summary = f"暂无新增微信记录（当前浮窗待完成 {open_count} 项）。"
+        status = "success" if ingested_wechat else "noop"
+        summary = (f"微信同步 {wechat_msgs_pulled} 条，新增 {len(rule_tasks)} 项待办。" if ingested_wechat
+                   else f"暂无新增微信记录（当前浮窗待完成 {open_count} 项）。")
         log = store.record_sync_log(
             trigger_type=trigger_type,
             agent_name="本地巡检",
-            bundles_scanned=0,
-            new_tasks_count=0,
+            bundles_scanned=len(ingested_wechat),
+            new_tasks_count=len(rule_tasks),
             summary=summary,
-            status="noop",
+            status=status,
         )
         return SyncResult(
             ok=True,
-            status="noop",
+            status=status,
             agent_name="本地巡检",
-            bundles_scanned=0,
+            bundles_scanned=len(ingested_wechat),
             new_bundles_ingested=total_ingested,
             wechat_messages_pulled=wechat_msgs_pulled,
-            new_tasks=[],
+            new_tasks=rule_tasks,
             summary=summary,
             log=log,
         )
@@ -368,9 +380,14 @@ def run_progress_sync(
     parsed_result: tuple[str, list[dict[str, str]]] | None = None
     agent_error = ""
 
+    if any(b.source == "wechat_db" for b in target_bundles):
+        sync_target = None
+        agent_name = "本地快速规则提取"
     if sync_target is not None:
         emit(f"正在调用 {sync_target.name} 分析 {len(target_bundles)} 份记录的增量与新增事项...")
-        synthetic_bundle, prompt_inst = _build_sync_prompt(target_bundles, existing_tasks)
+        selected_ids = {bundle.bundle_id for bundle in target_bundles}
+        synthetic_bundle, prompt_inst = _build_sync_prompt(target_bundles,
+                [t for t in existing_tasks if t.source_bundle_id in selected_ids])
         try:
             adapter = create_adapter(
                 sync_target,
@@ -394,7 +411,7 @@ def run_progress_sync(
         parsed_result = extract_tasks_by_rules(target_bundles)
 
     summary_text, candidate_tasks = parsed_result
-    added_tasks: list[TaskItem] = []
+    added_tasks: list[TaskItem] = list(rule_tasks)
 
     for item in candidate_tasks:
         title = item.get("title", "").strip()
@@ -424,7 +441,7 @@ def run_progress_sync(
     log = store.record_sync_log(
         trigger_type=trigger_type,
         agent_name=agent_name,
-        bundles_scanned=len(target_bundles),
+        bundles_scanned=len(target_bundles)+len(ingested_wechat),
         new_tasks_count=len(added_tasks),
         summary=final_summary,
         status="success",
@@ -434,7 +451,7 @@ def run_progress_sync(
         ok=True,
         status="success",
         agent_name=agent_name,
-        bundles_scanned=len(target_bundles),
+        bundles_scanned=len(target_bundles)+len(ingested_wechat),
         new_bundles_ingested=total_ingested,
         wechat_messages_pulled=wechat_msgs_pulled,
         new_tasks=added_tasks,

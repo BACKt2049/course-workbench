@@ -1,9 +1,8 @@
-"""CLI & GUI entry point for WeChat + QQ + WeCom 3-in-1 Agent Bridge (v3.1.0)."""
+"""CLI & GUI entry point for WeChat + QQ + WeCom 3-in-1 Agent Bridge."""
 
 from __future__ import annotations
 
 import argparse
-import inspect
 import json
 import os
 import sys
@@ -14,18 +13,11 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 
-def _supports_app_arg(fn: object) -> bool:
-    try:
-        src = inspect.getsource(fn)  # type: ignore[arg-type]
-        return "--app" in src
-    except Exception:
-        return False
-
-
 def build_parser() -> argparse.ArgumentParser:
+    from bridge import __version__
     parser = argparse.ArgumentParser(
         prog="wechat-agent-bridge",
-        description="微信 + QQ + 企业微信（WeCom）三端融合 AI 待办与本地只读桥接工具（v3.1.0，支持 GitHub 一键安全更新）",
+        description=f"微信 + QQ + 企业微信（WeCom）三端融合 AI 待办与本地只读桥接工具（v{__version__}）",
     )
     parser.add_argument(
         "--app",
@@ -62,7 +54,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--ingest",
         nargs="+",
         default=[],
-        help="导入一个或多个文件/ZIP 归档并发送到运行中的 Bridge 窗口",
+        help="把文件或 ZIP 归档保存到本地收件箱",
     )
     parser.add_argument(
         "--ingest-manifest",
@@ -128,6 +120,8 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="从本机 AI Agent 移除 wechat-cli MCP Server 配置",
     )
+    from bridge.workbench_cli import options
+    options(parser)
     return parser
 
 
@@ -138,12 +132,106 @@ def _preprocess_argv(argv: list[str] | None) -> list[str]:
     return raw
 
 
+def _detect() -> int:
+    """Local inventory only. Never print paths, account identifiers, URLs or provider text."""
+    from bridge import __version__
+    from bridge.agents.detector import detect_local_targets, detect_wechat_environment
+    from bridge.hybrid_worker import (
+        HYBRID_CONFIG_PATH, build_wecom_source_config, default_hybrid_config, load_or_create_hybrid_config,
+    )
+    from bridge.source_status import error_kind
+    from bridge.updater import detect_install_mode
+    from bridge.wechat_db_client import diagnose_wechat_connection, detect_wechat_db_paths, get_mcp_clients_status
+    from bridge.win_integration import get_share_target_status, is_sendto_installed
+
+    print(f"WeChat + QQ + WeCom Agent Bridge v{__version__} ({detect_install_mode(PROJECT_ROOT)})")
+    print("本机检查（已脱敏）仅检查配置、文件和组件，不验证登录或消息读取权限。")
+    try:
+        cfg = load_or_create_hybrid_config() if HYBRID_CONFIG_PATH.is_file() else default_hybrid_config()
+    except Exception as exc:
+        print(f"混合配置读取失败（{error_kind(exc)}），以下按默认配置检查。")
+        cfg = default_hybrid_config()
+
+    def wechat():
+        from bridge.auto_todo_worker import WORKER_CONFIG_PATH, worker_wechat_url
+        from bridge.json_files import read_object
+
+        worker = read_object(WORKER_CONFIG_PATH)
+        report = diagnose_wechat_connection(worker_wechat_url(worker), worker.get("wechat_cli_dir", ""), worker_cfg=worker)
+        if report["reader_mode"] in ("native", "bundled", "live"):
+            label = {"native": "内置微信只读引擎", "bundled": "随包 wechat-cli",
+                     "live": "本机微信只读快照"}[report["reader_mode"]]
+            return report["code"] == "ready", (
+                f"{label} [{report['code']}] 数据库={report['db_count']}，"
+                f"快照={report['snapshot_updated_at'] or '未知'}，{report['detail']} {report['action_hint']}")
+        installed = detect_wechat_environment().installed
+        found = bool(detect_wechat_db_paths().db_storage_dir)
+        return (found and report["has_cli"]) or report["service_reachable"], (
+            f"客户端安装={bool(installed)}，数据库目录={found}，wechat-cli 已构建={report['has_cli']}，"
+            f"Node.js={report['has_node']}，[{report['code']}] {report['detail']} {report['action_hint']}"
+        )
+
+    def qq():
+        from qq_todo.config import detect_qq_nt_dbs
+
+        mode = cfg["qq_source_mode"]
+        if mode == "onebot":
+            return bool(cfg["qq_onebot_url"]), "OneBot 地址已设置，连接请在来源设置中测试"
+        dbs = int(Path(cfg["qq_db_path"]).is_file()) if cfg["qq_db_path"] else len(detect_qq_nt_dbs())
+        note = "，可回退 OneBot（未探测）" if mode == "auto" else ""
+        return bool(dbs), f"模式={mode}，QQNT 数据库={dbs} 个{note}"
+
+    def wecom():
+        wc = build_wecom_source_config(cfg)
+        local = wc.resolved_wxwork_data_dir()
+        available = {
+            "callback": wc.is_callback_crypto_configured or Path(wc.inbox_db_path).is_file(),
+            "drop": Path(wc.drop_dir).is_dir(),
+            "local_db": bool(local and Path(local).exists()),
+            "uia": wc.uia_enabled,
+        }
+        mode = wc.source_mode
+        ready = any(available.values()) if mode == "auto" else available[mode]
+        return ready, f"模式={mode}，已配置或发现=" + (", ".join(k for k, v in available.items() if v) or "无")
+
+    for key, label, probe in (("wechat", "WeChat", wechat), ("qq", "QQ", qq), ("wecom", "WeCom", wecom)):
+        if not cfg[key + "_enabled"]:
+            print(f"[已关闭] {label}")
+            continue
+        try:
+            ready, detail = probe()
+            print(f"[{'已发现' if ready else '待配置'}] {label}  {detail}")
+        except Exception as exc:
+            print(f"[检查失败] {label}  {error_kind(exc)}")
+
+    try:
+        mcp = get_mcp_clients_status(PROJECT_ROOT)
+        installed = [name for name in ("claude", "codex", "antigravity") if mcp.get(name, {}).get("installed")]
+        print("MCP 已安装  " + (", ".join(installed) or "无"))
+        share = get_share_target_status()
+        print(f"ShareTarget MSIX={bool(share['installed'])}，SendTo={bool(is_sendto_installed())}")
+        targets = detect_local_targets()
+        print(f"本地 Agent 目标  已启用 {sum(bool(t.enabled) for t in targets)}/{len(targets)}")
+    except Exception as exc:
+        print(f"[检查失败] 系统集成  {error_kind(exc)}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
+    from bridge.updater import recover_installation
+    if not getattr(sys, "frozen", False):
+        recover_installation(PROJECT_ROOT)
     parser = build_parser()
+    parser.add_argument("--no-autostart-backend", action="store_true", help="仅启动桌面，不自动启动微信服务")
     args = parser.parse_args(_preprocess_argv(argv))
+
+    from bridge.workbench_cli import handle
+    handled = handle(args)
+    if handled is not None:
+        return handled
 
     if args.wecom_mode:
         os.environ["WECOM_SOURCE_MODE"] = args.wecom_mode
@@ -216,71 +304,7 @@ def main(argv: list[str] | None = None) -> int:
         return rc
 
     if args.detect:
-        from bridge import __version__ as bridge_version
-        from bridge.agents.detector import detect_local_targets, detect_wechat_environment
-        from bridge.updater import detect_install_mode
-        from bridge.wechat_db_client import WeChatCLIService, detect_wechat_db_paths, get_mcp_clients_status
-        from bridge.win_integration import get_share_target_status, is_sendto_installed
-
-        try:
-            from qq_todo import __version__ as qq_version
-            from qq_todo.config import detect_qq_nt_dbs
-
-            qq_dbs = detect_qq_nt_dbs()
-        except Exception:
-            qq_version = "unavailable"
-            qq_dbs = []
-
-        try:
-            from wecom_todo.config import discover_wxwork_accounts
-            from wecom_todo.wecom_source import WeComMessageSource
-
-            wecom_src = WeComMessageSource()
-            wecom_desc = wecom_src.describe()
-            wxwork_accounts = discover_wxwork_accounts()
-        except Exception:
-            wecom_desc = None
-            wxwork_accounts = []
-
-        w = detect_wechat_environment()
-        db_info = detect_wechat_db_paths()
-        svc = WeChatCLIService(PROJECT_ROOT)
-        mcp_st = get_mcp_clients_status(PROJECT_ROOT)
-        st = get_share_target_status()
-
-        print(
-            f"WeChat + QQ + WeCom Agent Bridge: v{bridge_version} "
-            f"(qq_todo=v{qq_version}, install_mode={detect_install_mode(PROJECT_ROOT)})"
-        )
-        print(f"WeChat: installed={w.installed}, version={w.version}, native_share_ready={w.supports_native_share}")
-        print(f"WeChat DB dir: {db_info.db_storage_dir or '(not detected)'} | self_wxid={db_info.self_wxid or '-'}")
-        print(f"wechat-cli bundled: built={svc.is_built()}, url={svc.base_url}")
-        print(f"QQNT nt_msg.db detected: {len(qq_dbs)} database(s)")
-        for item in qq_dbs[:5]:
-            kind = "plaintext" if item.get("is_plaintext") else "encrypted(SQLCipher4)"
-            size_mb = float(item.get("size_bytes") or 0) / (1024 * 1024)
-            print(f"  [QQ] uin={item.get('uin', '-')} | {kind} | {size_mb:.1f} MB -> {item.get('path', '')}")
-        if isinstance(wecom_desc, dict):
-            print(f"WeCom (企业微信): {wecom_desc.get('message', '')}")
-            print(
-                f"  [WeCom] callback={wecom_desc.get('callback_endpoint', '')} | "
-                f"webhook={wecom_desc.get('webhook_endpoint', '')} | "
-                f"drop_dir={wecom_desc.get('drop_dir', '')}"
-            )
-            print(f"  [WeCom] WXWork local accounts detected: {len(wxwork_accounts)}")
-        else:
-            print("WeCom (企业微信): unavailable")
-        print("MCP clients:")
-        for cid, info in mcp_st.items():
-            print(f"  [{'INSTALLED' if info['installed'] else 'NOT SET  '}] {cid:<12} -> {info['config_path']}")
-        print(f"ShareTarget MSIX: installed={st['installed']}, developer_mode={st['developer_mode']}")
-        print(f"Explorer SendTo: installed={is_sendto_installed()}")
-        print("Detected local targets:")
-        for t in detect_local_targets():
-            state = "ENABLED " if t.enabled else "DISABLED"
-            detail = t.executable or t.vault_path or "(window)"
-            print(f"  [{state}] {t.id:<16} | {t.mode:<11} | {t.name} -> {detail}")
-        return 0
+        return _detect()
 
     mode = "pill" if args.minimized else args.mode
     if args.app == "qq":
@@ -289,12 +313,16 @@ def main(argv: list[str] | None = None) -> int:
         qq_mode = "desktop" if mode == "window" else mode
         return int(launch_qq_desktop(["--mode", qq_mode]))
 
+    if args.app in ("wechat", "hybrid"):
+        from bridge.wechat_live import auto_configure_installed
+        auto_configure_installed()
+
     from bridge.desktop_todo_app import main as launch_desktop
 
     os.environ["WECHAT_BRIDGE_APP_MODE"] = args.app
-    launch_argv = ["--mode", mode]
-    if _supports_app_arg(launch_desktop):
-        launch_argv = ["--app", args.app, "--mode", mode]
+    launch_argv = ["--app", args.app, "--mode", mode]
+    if args.no_autostart_backend:
+        launch_argv.append("--no-autostart-backend")
     return int(launch_desktop(launch_argv))
 
 

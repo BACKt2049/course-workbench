@@ -54,3 +54,8 @@ Thumbs.db
 .update_backup/
 qa_previews/
 *.bak
+output/
+workspaces/
+materials/
+backups/
+campus-sessions/

@@ -29,6 +29,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from bridge.source_status import FetchBatch, error_kind
 from .config import SQLITE_HEADER, WeComConfig, discover_wxwork_accounts
 from .wecom_callback import _coerce_timestamp, normalize_wecom_record, parse_wecom_webhook_json
 from .wecom_crypto import aes256_cbc_decrypt, aes256_cbc_encrypt
@@ -534,10 +535,7 @@ def read_plaintext_wecom_sqlite(
                 order_clause = f'ORDER BY "{ts_col}" DESC' if ts_col else ""
                 sql = f'SELECT {", ".join(select_parts)} FROM "{tbl}" {order_clause} LIMIT ?'
 
-                try:
-                    rows = conn.execute(sql, (lim * 2,)).fetchall()
-                except sqlite3.Error:
-                    continue
+                rows = conn.execute(sql, (lim * 2,)).fetchall()
 
                 for r in rows:
                     if r["_recalled"] in (1, True, "1", "true", "True"):
@@ -615,14 +613,8 @@ class WeComDropReader:
     def list_files(self) -> list[Path]:
         if not self.drop_dir.is_dir():
             return []
-        files: list[Path] = []
-        try:
-            for item in sorted(self.drop_dir.iterdir()):
-                if item.is_file() and item.suffix.lower() in self.SUPPORTED_EXTS:
-                    files.append(item)
-        except OSError:
-            return []
-        return files
+        return [item for item in sorted(self.drop_dir.iterdir())
+                if item.is_file() and item.suffix.lower() in self.SUPPORTED_EXTS]
 
     def _read_text_with_fallback(self, path: Path) -> str:
         raw = path.read_bytes()
@@ -646,7 +638,7 @@ class WeComDropReader:
                 rec["group_name"] = path.stem
         return records
 
-    def _read_jsonl_file(self, path: Path) -> list[dict[str, Any]]:
+    def _read_jsonl_file(self, path: Path, batch: FetchBatch, index: int) -> list[dict[str, Any]]:
         records: list[dict[str, Any]] = []
         for line in self._read_text_with_fallback(path).splitlines():
             stripped = line.strip()
@@ -654,7 +646,8 @@ class WeComDropReader:
                 continue
             try:
                 obj = json.loads(stripped)
-            except json.JSONDecodeError:
+            except json.JSONDecodeError as exc:
+                batch.fail(f"drop_jsonl[{index}]", exc)
                 continue
             for rec in parse_wecom_webhook_json(obj):
                 rec["source_mode"] = "wecom_drop"
@@ -753,18 +746,19 @@ class WeComDropReader:
             ),
         }
 
-    def fetch_recent_messages(self, *, since_ts: int = 0, limit: int = 500) -> list[dict[str, Any]]:
+    def fetch_recent_messages(self, *, since_ts: int = 0, limit: int = 500) -> FetchBatch[dict[str, Any]]:
         since_val = max(0, int(since_ts or 0))
         lim = max(1, int(limit or 500))
-        all_records: list[dict[str, Any]] = []
-
-        for file_path in self.list_files():
+        batch = FetchBatch[dict[str, Any]]()
+        deduped = {}
+        for index, file_path in enumerate(self.list_files(), 1):
             ext = file_path.suffix.lower()
+            before = len(batch.failures)
             try:
                 if ext == ".json":
                     recs = self._read_json_file(file_path)
                 elif ext in (".jsonl", ".ndjson"):
-                    recs = self._read_jsonl_file(file_path)
+                    recs = self._read_jsonl_file(file_path, batch, index)
                 elif ext == ".txt":
                     recs = self._read_txt_file(file_path)
                 elif ext == ".csv":
@@ -777,22 +771,21 @@ class WeComDropReader:
                         cfg=self.cfg,
                         source_mode="wecom_drop",
                     )
+                    if _meta.get("bad_pages"):
+                        batch.fail(f"drop_file[{index}]", sqlite3.DatabaseError())
                 else:
                     recs = []
-            except Exception:
-                continue
+                for r in recs:
+                    ts = int(r.get("timestamp") or 0)
+                    if not (0 < ts < since_val):
+                        deduped[str(r["msg_id"])] = r
+                if len(batch.failures) == before:
+                    batch.completed += 1
+            except Exception as exc:
+                batch.fail(f"drop_file[{index}]", exc)
 
-            for r in recs:
-                if since_val > 0 and int(r.get("timestamp") or 0) > 0 and int(r["timestamp"]) < since_val:
-                    continue
-                all_records.append(r)
-
-        # Deduplicate by msg_id
-        deduped: dict[str, dict[str, Any]] = {}
-        for r in all_records:
-            deduped[str(r["msg_id"])] = r
-        result = sorted(deduped.values(), key=lambda m: (int(m["timestamp"]), str(m["msg_id"])))
-        return result[-lim:]
+        batch.extend(sorted(deduped.values(), key=lambda m: (int(m["timestamp"]), str(m["msg_id"])))[-lim:])
+        return batch
 
 
 class WeComLocalDBReader:
@@ -861,7 +854,7 @@ class WeComLocalDBReader:
                     ),
                 }
             except Exception as exc:
-                last_err = f"{db_file.name}: {exc}"
+                last_err = error_kind(exc)
 
         return {
             "ok": False,
@@ -870,10 +863,11 @@ class WeComLocalDBReader:
             "message": f"本地企微数据库暂不可读（{last_err}）。如为加密库请填写 db_key，或改用回调网关 / wecom_drop / 复制粘贴。",
         }
 
-    def fetch_recent_messages(self, *, since_ts: int = 0, limit: int = 500) -> list[dict[str, Any]]:
+    def fetch_recent_messages(self, *, since_ts: int = 0, limit: int = 500) -> FetchBatch[dict[str, Any]]:
         lim = max(1, int(limit or 500))
         all_msgs: dict[str, dict[str, Any]] = {}
-        for db_file in self._candidate_db_files():
+        batch = FetchBatch[dict[str, Any]]()
+        for index, db_file in enumerate(self._candidate_db_files(), 1):
             lname = db_file.name.lower()
             if lname in ("session.db", "session_plain.db", "user.db", "user_plain.db", "contact.db"):
                 continue
@@ -884,12 +878,17 @@ class WeComLocalDBReader:
                     limit=lim,
                     cfg=self.config,
                 )
+                if _meta.get("bad_pages"):
+                    batch.fail(f"local_db[{index}]", sqlite3.DatabaseError())
                 for r in recs:
                     all_msgs[str(r["msg_id"])] = r
-            except Exception:
-                continue
-        ordered = sorted(all_msgs.values(), key=lambda m: (int(m["timestamp"]), str(m["msg_id"])))
-        return ordered[-lim:]
+                batch.completed += 1
+            except Exception as exc:
+                batch.fail(f"local_db[{index}]", exc)
+        if not batch.completed and not batch.failures and (self.config.wxwork_data_dir or self.config.source_mode == "local_db"):
+            batch.fail("local_db", FileNotFoundError())
+        batch.extend(sorted(all_msgs.values(), key=lambda m: (int(m["timestamp"]), str(m["msg_id"])))[-lim:])
+        return batch
 
 
 __all__ = [

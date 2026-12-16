@@ -202,7 +202,6 @@ def parse_args():
 
 def main():
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    project_dir = os.path.dirname(script_dir)
 
     db_dir = os.environ.get("WECHAT_DB_SRC_PATH", "")
     parsed = parse_args()
@@ -281,7 +280,7 @@ def main():
             kernel32.CloseHandle(h)
 
         if not remaining_salts:
-            print(f"\n[+] 所有密钥已找到")
+            print("\n[+] 所有密钥已找到")
             break
 
     elapsed = time.time() - t0

@@ -83,7 +83,7 @@ def get_xor_key(attach_base):
                 pairs.append((data[-2], data[-1]))
                 if len(pairs) >= 20:
                     break
-            except:
+            except BaseException:
                 pass
         if len(pairs) >= 20:
             break
@@ -111,7 +111,7 @@ def get_template_ciphertext(attach_base):
                     data = f.read()
                 if len(data) >= 0x1F and data[:6] == sig:
                     return data[0x0F:0x1F]
-            except:
+            except BaseException:
                 pass
     return None
 
@@ -125,7 +125,7 @@ def verify_aes_key(ciphertext, key_str):
         cipher = AES.new(key_bytes, AES.MODE_ECB)
         dec = cipher.decrypt(ciphertext)
         return dec[:3] == b'\xff\xd8\xff'
-    except:
+    except BaseException:
         return False
 
 
@@ -244,7 +244,7 @@ def find_v2_key():
                             return {'key': key_str, 'xor_key': xor_key}, None
 
                 i = max(end, start + 1)
-        except:
+        except BaseException:
             pass
 
     kernel32.CloseHandle(handle)

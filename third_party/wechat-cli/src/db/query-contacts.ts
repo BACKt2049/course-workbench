@@ -112,7 +112,8 @@ export async function getSessions(
   dataDir: string,
   keyword?: string,
   limit = 100,
-  offset = 0
+  offset = 0,
+  directoryOnly = false
 ): Promise<Session[]> {
   const dbPath = findSingleFile(dataDir, "session");
   if (!dbPath) throw new Error("Session database not found in " + dataDir);
@@ -126,33 +127,33 @@ export async function getSessions(
   let params: unknown[] = [];
 
   if (tableInfo.version === "v4") {
-    sql = `SELECT username, summary as last_message, last_timestamp,
-            unread_count, is_hidden, sort_timestamp
+    sql = `SELECT username, ${directoryOnly ? "NULL" : "summary"} as last_message, last_timestamp,
+            ${directoryOnly ? "0" : "unread_count"} as unread_count, is_hidden, sort_timestamp
            FROM SessionTable
            WHERE is_hidden = 0`;
-    if (keyword) {
+    if (keyword && !directoryOnly) {
       sql += ` AND (username LIKE ? OR summary LIKE ?)`;
       params = [`%${keyword}%`, `%${keyword}%`];
     }
-    sql += ` ORDER BY sort_timestamp DESC`;
+    sql += ` ORDER BY sort_timestamp DESC, username`;
   } else {
-    sql = `SELECT strUsrName, strContent as last_message, nTime as last_timestamp,
+    sql = `SELECT strUsrName, ${directoryOnly ? "NULL" : "strContent"} as last_message, nTime as last_timestamp,
             0 as unread_count, 0 as is_hidden
            FROM Session`;
     if (keyword) {
       sql += ` WHERE strUsrName LIKE ?`;
       params = [`%${keyword}%`];
     }
-    sql += ` ORDER BY nTime DESC`;
+    sql += ` ORDER BY nTime DESC, strUsrName`;
   }
 
-  sql += ` LIMIT ${Math.min(limit * 3, 500)} OFFSET ${offset}`;
+  sql += ` LIMIT ${Math.min(directoryOnly ? limit : limit * 3, 500)} OFFSET ${offset}`;
 
   const rows = db.exec(sql, params);
   if (rows.length === 0) return [];
 
   const usernames = rows[0].values.map((row: unknown[]) => String(row[0]));
-  const contactMap = await loadContactMap(dataDir, usernames);
+  const contactMap = await loadContactMap(dataDir, usernames, directoryOnly);
 
   const allResults = rows[0].values.map((row: unknown[]) => {
     const username = String(row[0]);
@@ -173,6 +174,9 @@ export async function getSessions(
     };
   });
 
+  // Preserve page boundaries. The workbench filters hidden accounts after advancing
+  // by the original page size and never needs a last-message preview.
+  if (directoryOnly && !keyword) return allResults;
   let filtered = allResults.filter(s => !s.isHidden);
 
   if (keyword) {
@@ -190,7 +194,8 @@ export async function getSessions(
 
 export async function loadContactMap(
   dataDir: string,
-  usernames: string[]
+  usernames: string[],
+  namesOnly = false
 ): Promise<Map<string, { nickname: string; remark: string; alias: string; smallHeadUrl: string; bigHeadUrl: string }>> {
   const map = new Map();
   try {
@@ -198,8 +203,9 @@ export async function loadContactMap(
     if (!contactPath) return map;
     const db = await getConnection(contactPath);
     const placeholders = usernames.map(() => "?").join(",");
+    const avatars = namesOnly ? "'',''" : "COALESCE(small_head_url,''), COALESCE(big_head_url,'')";
     const rows = db.exec(
-      `SELECT username, nick_name, remark, alias, COALESCE(small_head_url,''), COALESCE(big_head_url,'')
+      `SELECT username, nick_name, remark, alias, ${avatars}
        FROM contact WHERE username IN (${placeholders})`,
       usernames
     );

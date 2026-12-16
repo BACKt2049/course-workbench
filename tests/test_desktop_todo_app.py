@@ -23,6 +23,8 @@ from bridge.desktop_todo_app import (
     TaskCardWidget,
 )
 from bridge.storage import InboxStore
+from bridge.llm_client import resolve_llm_settings
+from bridge.model_profiles import PRESETS as LLM_PROVIDER_PRESETS
 
 
 class DesktopTodoAppTests(unittest.TestCase):
@@ -30,6 +32,79 @@ class DesktopTodoAppTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
         cls.app.setStyleSheet(OBSIDIAN_QSS)
+
+    def test_paste_dialog_runs_off_main_thread_and_reports_engine(self):
+        from threading import get_ident
+        from PySide6.QtTest import QTest
+        from bridge import desktop_todo_app as desktop
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = InboxStore(Path(tmp) / "inbox.db")
+            win = DesktopMainWindow(store, worker_config_path=Path(tmp) / "worker.json")
+            self.addCleanup(win.close)
+            calls = []
+
+            def ingest(*args, **kwargs):
+                calls.append(get_ident())
+                return {"added_count": 0, "summary": "内置规则 · 测试"}
+
+            with (patch.object(desktop, "WeComPasteDialog") as dialog,
+                  patch.object(desktop, "ingest_wecom_text", side_effect=ingest),
+                  patch.object(desktop.QApplication, "clipboard", return_value=None)):
+                dlg = dialog.return_value
+                dlg.exec.return_value = desktop.QDialog.DialogCode.Accepted
+                dlg.raw_text.return_value = "请大家提交模拟报告"
+                dlg.self_list.isChecked.return_value = False
+                win._open_wecom_paste_dialog()
+                self.assertEqual(dialog.call_args.kwargs["default_platform"], "wechat")
+                self.assertTrue(win._paste_thread.wait(3000))
+                QTest.qWait(30)
+                self.assertIsNone(win._paste_thread)
+                self.assertNotEqual(calls[0], get_ident())
+                self.assertIn("内置规则", win._sync_stamp.text())
+
+    def test_model_profile_mismatch_and_switch(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("bridge.desktop_todo_app._check_local_http", return_value=False):
+            store = InboxStore(db_path=Path(tmp)/"inbox.db")
+            cfg = Path(tmp)/"worker.json"
+            win = DesktopMainWindow(store, worker_config_path=cfg)
+            try:
+                win._load_worker_cfg(force=True)
+                win._select_backend("openai_compatible")
+                win._cfg_api_key.setText("fixture-only")
+                win._save_worker_cfg()
+                self.assertIn("获取模型", win._cfg_msg.text())
+                self.assertEqual(json.loads(cfg.read_text())["backend"],"rules")
+                win._select_backend("zhipu")
+                self.assertFalse(win._cfg_api_key.text())
+                win._cfg_api_key.setText("fixture-zhipu")
+                win._provider_models["zhipu"] = ["glm-5.4"]
+                win._populate_model_picker(["glm-5.4"], "glm-5.4")
+                win._provider_drafts.setdefault("zhipu", {})["model"] = "glm-5.4"
+                win._save_worker_cfg()
+                raw = cfg.read_text(encoding="utf-8")
+                self.assertEqual(resolve_llm_settings(json.loads(raw))["api_key"], "fixture-zhipu")
+                if os.name == "nt":
+                    self.assertNotIn("fixture-zhipu", raw)
+                    self.assertTrue(json.loads(raw)["api_key_protected"])
+                win._load_worker_cfg(force=True)
+                self.assertEqual(win._cfg_api_key.text(), "fixture-zhipu")
+                self.assertIn("open.bigmodel.cn/api/paas/v4/chat/completions",win._cfg_target.text())
+                win._select_backend("gateway")
+                win._cfg_base_url.setText("https://example.invalid/v1")
+                win._cfg_api_key.setText("fixture-gateway")
+                win._provider_models["gateway"] = ["gateway-model"]
+                win._populate_model_picker(["gateway-model"], "gateway-model")
+                win._provider_drafts.setdefault("gateway", {})["model"] = "gateway-model"
+                win._save_worker_cfg()
+                win._load_worker_cfg(force=True)
+                self.assertEqual(win._selected_backend(),"gateway")
+                win._select_backend("zhipu")
+                self.assertEqual(win._cfg_api_key.text(),"fixture-zhipu")
+                win._cfg_base_url.textEdited.emit("https://example.invalid")
+                self.assertFalse(win._cfg_api_key.text())
+            finally:
+                win.close()
 
     def test_controller_modes_and_live_task_sync(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -74,6 +149,61 @@ class DesktopTodoAppTests(unittest.TestCase):
                 ctrl.main_window.close()
                 ctrl.pill_widget.close()
 
+    def test_floating_close_and_collapse_preserve_main_window(self) -> None:
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QPushButton
+        from qq_todo.desktop_todo_app import DesktopAppController as QQController
+        from qq_todo.storage import TodoStore
+
+        self.addCleanup(self.app.setStyleSheet, self.app.styleSheet())
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "qq_todo.desktop_todo_app.get_ui_state_path", return_value=Path(tmp) / "qq-ui.json"
+        ):
+            for mode, collapse_label in (("hybrid", "—"), ("qq", "●")):
+                with self.subTest(mode=mode):
+                    if mode == "qq":
+                        ctrl = QQController(store=TodoStore(Path(tmp) / "qq.db"), config={"sync": {"enabled": False}})
+                    else:
+                        ctrl = DesktopTodoController(store=InboxStore(Path(tmp) / "inbox.db"))
+                    main, widget, pill = ctrl.main_window, ctrl.floating_widget, ctrl.pill_widget
+                    buttons = {b.text(): b for b in (widget._header if mode == "qq" else widget.focus_panel)
+                               .findChildren(QPushButton)}
+
+                    def check_windows(expected):
+                        self.app.processEvents()
+                        self.assertEqual((main.isVisible(), widget.isVisible(), pill.isVisible()), expected)
+
+                    try:
+                        ctrl.show_both()
+                        check_windows((True, True, False))
+                        QTest.mouseClick(buttons["×"], Qt.MouseButton.LeftButton)
+                        check_windows((True, False, False))
+                        ctrl.show_floating()
+                        widget.close()
+                        check_windows((True, False, False))
+                        ctrl.show_floating()
+                        QTest.mouseClick(buttons[collapse_label], Qt.MouseButton.LeftButton)
+                        check_windows((True, False, True))
+                        pill.clicked_expand.emit()
+                        check_windows((True, True, False))
+                        main.close()
+                        check_windows((False, True, False))
+                        QTest.mouseClick(buttons[collapse_label], Qt.MouseButton.LeftButton)
+                        check_windows((False, False, True))
+                        ctrl.show_both()
+                        main.switch_to_pill.emit()
+                        check_windows((False, False, True))
+                    finally:
+                        ctrl._watch_timer.stop()
+                        if mode == "qq":
+                            ctrl._auto_scan_timer.stop()
+                        else:
+                            ctrl._auto_patrol_timer.stop()
+                            ctrl._clock.stop()
+                        for window in (widget, main, pill, ctrl.tray):
+                            if window is not None:
+                                window.hide()
+
     def test_floating_widget_cards_never_clip_horizontally(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = InboxStore(db_path=Path(tmp) / "inbox.db")
@@ -86,6 +216,7 @@ class DesktopTodoAppTests(unittest.TestCase):
             )
             ctrl = DesktopTodoController(store=store)
             try:
+                ctrl.floating_widget.toggle_focus()
                 ctrl.show_floating()
                 self.app.processEvents()
                 self.assertEqual(
@@ -160,7 +291,9 @@ class DesktopTodoAppTests(unittest.TestCase):
                 w.show()
                 self.app.processEvents()
 
-                # Larger comfortable default size
+                w.toggle_focus()
+                self.app.processEvents()
+                # Larger comfortable default size in list mode
                 self.assertGreaterEqual(w.width(), 480)
                 self.assertGreaterEqual(w.height(), 680)
 
@@ -247,20 +380,27 @@ class DesktopTodoAppTests(unittest.TestCase):
             win = DesktopMainWindow(store, worker_config_path=cfg_path)
             try:
                 win._load_worker_cfg(force=True)
-                self.assertEqual(win._selected_backend(), "ollama")
+                self.assertEqual(win._selected_backend(), "rules")
+                win._select_backend("ollama")
                 self.assertIn("🔒", win._cfg_privacy_lbl.text())
                 self.assertFalse(win._cfg_api_key.isEnabled())
-                win._cfg_model.setText("qwen3:8b")
+                self.assertFalse(win._cfg_model.isEditable())
+                self.assertEqual(win._current_model(), "")
+                win._on_llm_models_finished({"ok": True, "models": ["qwen2.5:7b", "qwen3:8b"], "error": ""})
+                win._cfg_model.setCurrentIndex(win._cfg_model.findData("qwen3:8b"))
 
-                # Switch to DeepSeek -> cloud privacy hint, default URL/model, API key enabled
+                # Switch to DeepSeek -> docs URL, fetched-only model, API key enabled
                 win._select_backend("deepseek")
                 self.assertEqual(win._selected_backend(), "deepseek")
-                self.assertEqual(win._cfg_base_url.text(), "https://api.deepseek.com/v1")
-                self.assertEqual(win._cfg_model.text(), "deepseek-chat")
+                self.assertEqual(win._cfg_base_url.text(), "https://api.deepseek.com")
+                self.assertEqual(win._current_model(), "")
                 self.assertTrue(win._cfg_api_key.isEnabled())
                 self.assertIn("☁️", win._cfg_privacy_lbl.text())
                 win._cfg_api_key.setText("key-draft-deepseek-999")
-                win._cfg_model.setText("deepseek-reasoner")
+                win._on_llm_models_finished(
+                    {"ok": True, "models": ["deepseek-flash", "deepseek-v4-pro"], "error": ""})
+                win._cfg_model.setCurrentIndex(win._cfg_model.findData("deepseek-v4-pro"))
+                self.assertEqual(win._current_model(), "deepseek-v4-pro")
 
                 # Switch to Local OpenAI (LM Studio / vLLM)
                 win._select_backend("local_openai")
@@ -278,11 +418,11 @@ class DesktopTodoAppTests(unittest.TestCase):
                 # Switch back -> unsaved per-provider edits must be preserved
                 win._select_backend("deepseek")
                 self.assertEqual(win._cfg_api_key.text(), "key-draft-deepseek-999")
-                self.assertEqual(win._cfg_model.text(), "deepseek-reasoner")
+                self.assertEqual(win._current_model(), "deepseek-v4-pro")
                 win._select_backend("local_openai")
                 self.assertEqual(win._cfg_base_url.text(), "http://127.0.0.1:8000/v1")
                 win._select_backend("ollama")
-                self.assertEqual(win._cfg_model.text(), "qwen3:8b")
+                self.assertEqual(win._current_model(), "qwen3:8b")
             finally:
                 win.close()
 
@@ -298,9 +438,12 @@ class DesktopTodoAppTests(unittest.TestCase):
             try:
                 win._load_worker_cfg(force=True)
                 win._select_backend("deepseek")
-                win._cfg_base_url.setText("https://api.deepseek.com/v1")
-                win._cfg_model.setText("deepseek-reasoner")
+                self.assertEqual(win._cfg_base_url.text(), "https://api.deepseek.com")
                 win._cfg_api_key.setText("key-live-test-key-42")
+                win._on_llm_models_finished(
+                    {"ok": True, "models": ["deepseek-flash", "deepseek-v4-pro"], "error": ""})
+                win._cfg_model.setCurrentIndex(win._cfg_model.findData("deepseek-v4-pro"))
+                self.assertEqual(win._current_model(), "deepseek-v4-pro")
                 self.assertEqual(win._cfg_api_key.echoMode(), QLineEdit.EchoMode.Password)
                 win._cfg_key_toggle_btn.click()
                 self.assertEqual(win._cfg_api_key.echoMode(), QLineEdit.EchoMode.Normal)
@@ -310,12 +453,15 @@ class DesktopTodoAppTests(unittest.TestCase):
 
                 saved = json.loads(cfg_path.read_text(encoding="utf-8"))
                 self.assertEqual(saved["backend"], "deepseek")
-                self.assertEqual(saved["deepseek_url"], "https://api.deepseek.com/v1")
-                self.assertEqual(saved["deepseek_model"], "deepseek-reasoner")
-                self.assertEqual(saved["deepseek_api_key"], "key-live-test-key-42")
-                self.assertEqual(saved["api_base_url"], "https://api.deepseek.com/v1")
-                self.assertEqual(saved["api_model"], "deepseek-reasoner")
-                self.assertEqual(saved["api_key"], "key-live-test-key-42")
+                self.assertEqual(saved["deepseek_url"], "https://api.deepseek.com")
+                self.assertEqual(saved["deepseek_model"], "deepseek-v4-pro")
+                self.assertEqual(resolve_llm_settings(saved)["api_key"], "key-live-test-key-42")
+                self.assertEqual(saved["api_key"], "")
+                self.assertNotIn("api_key_protected", saved)
+                if os.name == "nt":
+                    self.assertEqual(saved["deepseek_api_key"], "")
+                    self.assertTrue(saved["deepseek_api_key_protected"])
+                    self.assertNotIn("key-live-test-key-42", cfg_path.read_text(encoding="utf-8"))
                 self.assertEqual(saved["custom_note"], "keep-me")
                 self.assertEqual(saved["quiet_hours_start"], 22)
             finally:
@@ -326,13 +472,61 @@ class DesktopTodoAppTests(unittest.TestCase):
                 with patch("bridge.desktop_todo_app._check_local_http", return_value=False):
                     win2._switch_tab(1)
                 self.assertEqual(win2._selected_backend(), "deepseek")
-                self.assertEqual(win2._cfg_base_url.text(), "https://api.deepseek.com/v1")
-                self.assertEqual(win2._cfg_model.text(), "deepseek-reasoner")
+                self.assertEqual(win2._cfg_base_url.text(), "https://api.deepseek.com")
+                self.assertEqual(win2._current_model(), "")
+                self.assertIn("deepseek-v4-pro", win2._cfg_model.placeholderText())
+                self.assertEqual(win2._provider_drafts["deepseek"]["model"], "deepseek-v4-pro")
                 self.assertEqual(win2._cfg_api_key.text(), "key-live-test-key-42")
-                self.assertIn("DeepSeek API (deepseek-reasoner)", win2._svc_status_lbl.text())
+                self.assertIn("DeepSeek API (deepseek-v4-pro)", win2._svc_status_lbl.text())
                 self.assertIn("已配置密钥", win2._svc_status_lbl.text())
             finally:
                 win2.close()
+
+    def test_desktop_presets_are_readable_after_web_switch(self):
+        from bridge import auto_todo_worker as worker, engine_setup
+
+        with tempfile.TemporaryDirectory() as tmp, patch("bridge.desktop_todo_app._check_local_http", return_value=False):
+            cfg = Path(tmp) / "auto_worker.json"
+            self.enterContext(patch.object(worker, "WORKER_CONFIG_PATH", cfg))
+            win = DesktopMainWindow(InboxStore(Path(tmp) / "inbox.db"), worker_config_path=cfg)
+            try:
+                for code in ("deepseek", "zhipu", "dashscope", "siliconflow"):
+                    win._load_worker_cfg(force=True)
+                    win._select_backend(code)
+                    secret = "synthetic-test-" + code
+                    win._cfg_api_key.setText(secret)
+                    model = str(LLM_PROVIDER_PRESETS[code]["default_model"])
+                    win._provider_models[code] = [model]
+                    win._populate_model_picker([model], model)
+                    win._provider_drafts.setdefault(code, {})["model"] = model
+                    win._save_worker_cfg()
+                    self.assertEqual(engine_setup._public(worker.read_worker_config())["template_id"], code)
+                    engine_setup.configure(dict(backend="rules"))
+                    win._load_worker_cfg(force=True)
+                    self.assertEqual(win._selected_backend(), "rules")
+                    win._select_backend(code)
+                    self.assertEqual(win._cfg_api_key.text(), secret)
+                    if os.name == "nt":
+                        self.assertNotIn("synthetic-test-", cfg.read_text(encoding="utf-8"))
+            finally:
+                win.close()
+
+    def test_unreadable_desktop_key_cannot_use_environment_or_overwrite_original(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, DEEPSEEK_API_KEY="synthetic-test-env"):
+            cfg = Path(tmp) / "auto_worker.json"
+            original = json.dumps(dict(backend="deepseek", deepseek_api_key_protected="broken")).encode()
+            cfg.write_bytes(original)
+            win = DesktopMainWindow(InboxStore(Path(tmp) / "inbox.db"), worker_config_path=cfg)
+            try:
+                win._load_worker_cfg(force=True)
+                self.assertFalse(win._cfg_api_key.text())
+                self.assertFalse(win._build_current_llm_settings()["api_key"])
+                win._save_worker_cfg()
+                win._select_backend("rules")
+                win._save_worker_cfg()
+                self.assertEqual(cfg.read_bytes(), original)
+            finally:
+                win.close()
 
     def test_save_and_reload_local_openai_config(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -343,8 +537,10 @@ class DesktopTodoAppTests(unittest.TestCase):
                 win._load_worker_cfg(force=True)
                 win._select_backend("local_openai")
                 win._cfg_base_url.setText("http://127.0.0.1:1234/v1")
-                win._cfg_model.setText("qwen3-8b")
                 win._cfg_api_key.setText("")
+                win._provider_models["local_openai"] = ["qwen3-8b"]
+                win._populate_model_picker(["qwen3-8b"], "qwen3-8b")
+                win._provider_drafts.setdefault("local_openai", {})["model"] = "qwen3-8b"
                 with patch("bridge.desktop_todo_app._check_local_http", return_value=False):
                     win._save_worker_cfg()
             finally:
@@ -356,7 +552,8 @@ class DesktopTodoAppTests(unittest.TestCase):
                     win2._switch_tab(1)
                 self.assertEqual(win2._selected_backend(), "local_openai")
                 self.assertEqual(win2._cfg_base_url.text(), "http://127.0.0.1:1234/v1")
-                self.assertEqual(win2._cfg_model.text(), "qwen3-8b")
+                self.assertEqual(win2._current_model(), "")
+                self.assertEqual(win2._provider_drafts["local_openai"]["model"], "qwen3-8b")
                 self.assertIn("本地 OpenAI (qwen3-8b)", win2._svc_status_lbl.text())
             finally:
                 win2.close()
@@ -370,12 +567,15 @@ class DesktopTodoAppTests(unittest.TestCase):
                 win._load_worker_cfg(force=True)
                 win._select_backend("deepseek")
                 win._cfg_api_key.setText("key-mock-key")
+                win._on_llm_models_finished(
+                    {"ok": True, "models": ["deepseek-flash", "deepseek-v4-pro"], "error": ""})
+                win._cfg_model.setCurrentIndex(win._cfg_model.findData("deepseek-flash"))
 
                 fake_res = {
                     "ok": True,
                     "latency_ms": 142,
                     "message": "连接 DeepSeek 官方 API 成功",
-                    "models": ["deepseek-chat", "deepseek-reasoner"],
+                    "models": ["deepseek-flash", "deepseek-v4-pro"],
                 }
                 with patch("bridge.desktop_todo_app.test_llm_connection", return_value=fake_res):
                     win._start_test_llm()
@@ -384,7 +584,7 @@ class DesktopTodoAppTests(unittest.TestCase):
                     self.app.processEvents()
 
                 self.assertIn("✅ 连接成功（142ms）", win._cfg_msg.text())
-                self.assertGreaterEqual(win._cfg_model_picker.findData("deepseek-reasoner"), 0)
+                self.assertGreaterEqual(win._cfg_model.findData("deepseek-v4-pro"), 0)
 
                 win._on_llm_test_finished({"ok": False, "latency_ms": 0, "message": "HTTP 401 无效密钥", "models": []})
                 self.assertIn("❌ 连接失败", win._cfg_msg.text())
@@ -392,14 +592,15 @@ class DesktopTodoAppTests(unittest.TestCase):
 
                 win._on_llm_models_finished({"ok": True, "models": ["model-alpha", "model-beta"], "error": ""})
                 self.assertIn("2 个可用模型", win._cfg_msg.text())
-                idx = win._cfg_model_picker.findData("model-beta")
+                idx = win._cfg_model.findData("model-beta")
                 self.assertGreater(idx, 0)
-                win._on_model_picker_activated(idx)
-                self.assertEqual(win._cfg_model.text(), "model-beta")
+                win._cfg_model.setCurrentIndex(idx)
+                self.assertEqual(win._current_model(), "model-beta")
             finally:
                 win.close()
 
-    def test_pure_todo_two_tab_layout_and_four_skins(self) -> None:
+    @patch("os.environ", {**os.environ, "WECHAT_BRIDGE_DEFAULT_THEME": ""})
+    def test_todo_layout_and_theme_switching(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = InboxStore(db_path=Path(tmp) / "inbox.db")
             ctrl = DesktopTodoController(store=store)
@@ -417,20 +618,34 @@ class DesktopTodoAppTests(unittest.TestCase):
                 for b in win._nav_btns:
                     self.assertFalse(b.isHidden())
 
-                # Pure sidebar sync button and 6-skin theme selector must be visible & functional
+                self.assertEqual(win.current_theme(), "tju")
+                self.assertTrue(win._view_buttons["today"].property("active"))
+                self.assertFalse(win._nav_btns[0].property("active"))
                 self.assertFalse(win._side_sync_btn.isHidden())
-                self.assertEqual(win._theme_combo.count(), 6)
+                self.assertEqual(win._theme_combo.count(), 7)
                 self.assertEqual(
                     [tid for tid, _ in THEME_OPTIONS],
-                    ["obsidian", "porcelain", "aurora", "warm_paper", "qq_midnight", "wecom-indigo"],
+                    ["tju", "obsidian", "porcelain", "aurora", "warm_paper", "qq_midnight", "wecom-indigo"],
                 )
 
                 for tid, _label in THEME_OPTIONS:
                     win.set_theme(tid)
                     self.assertEqual(win.current_theme(), tid)
+                    self.assertEqual(win._campus_header.isHidden(), tid != "tju")
+                    self.assertEqual(win._brand.isHidden(), tid == "tju")
+                    self.assertEqual(flt._wordmark.isHidden(), tid != "tju")
+                    if tid == "tju":
+                        self.assertFalse(flt._wordmark.pixmap().isNull())
                     self.assertTrue(bool(win.styleSheet()))
                     self.assertEqual(flt.styleSheet(), win.styleSheet())
                     self.assertEqual(ctrl.pill_widget._theme_id, tid)
+                win.set_theme("tju")
+                flt.resize(flt.minimumWidth(), 620)
+                flt.set_zoom(flt.ZOOM_MAX)
+                for _ in range(3):
+                    self.app.processEvents()
+                self.assertIn("0/0", flt._sub_lbl.text())
+                self.assertLessEqual(flt._sub_lbl.heightForWidth(flt._sub_lbl.width()), flt._sub_lbl.height())
                 win.set_theme("obsidian")
             finally:
                 ctrl._watch_timer.stop()
@@ -474,6 +689,8 @@ class DesktopTodoAppTests(unittest.TestCase):
 
                 # Persist theme + zoom + size together without clobbering theme
                 win.set_theme("porcelain")
+                if flt.focus_mode:
+                    flt.toggle_focus()
                 flt.resize(520, 720)
                 flt.set_zoom(1.1)
                 saved = json.loads(state_file.read_text(encoding="utf-8"))
@@ -617,7 +834,7 @@ class DesktopTodoAppTests(unittest.TestCase):
                     if state["mode"] == "401":
                         self._send(401, {"error": {"message": "invalid api key"}})
                         return
-                    self._send(200, {"data": [{"id": "deepseek-chat"}, {"id": "deepseek-reasoner"}]})
+                    self._send(200, {"data": [{"id": "deepseek-flash"}, {"id": "deepseek-v4-pro"}]})
                     return
                 self._send(404, {"error": {"message": "not found"}})
 
@@ -647,21 +864,21 @@ class DesktopTodoAppTests(unittest.TestCase):
 
         srv = ThreadingHTTPServer(("127.0.0.1", 0), MockLLMHandler)
         port = srv.server_address[1]
-        t_srv = threading.Thread(target=srv.serve_forever, daemon=True)
+        t_srv = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         t_srv.start()
         base_url = f"http://127.0.0.1:{port}/v1"
 
         try:
             settings = {
-                "backend": "deepseek",
-                "deepseek_url": base_url,
-                "deepseek_model": "deepseek-reasoner",
-                "deepseek_api_key": "key-secret-do-not-leak-9876",
+                "backend": "openai_compatible",
+                "api_base_url": base_url,
+                "api_model": "deepseek-flash",
+                "api_key": "key-secret-do-not-leak-9876",
             }
             # 1. GET /v1/models
             m_res = list_available_models(settings, timeout_sec=5.0)
             self.assertTrue(m_res["ok"])
-            self.assertEqual(m_res["models"], ["deepseek-chat", "deepseek-reasoner"])
+            self.assertEqual(m_res["models"], ["deepseek-flash", "deepseek-v4-pro"])
             self.assertGreaterEqual(state["hits"], 1)
 
             # 2. test_llm_connection() + chat_json_completion() with <think> strip
@@ -708,10 +925,12 @@ class DesktopTodoAppTests(unittest.TestCase):
                 win = DesktopMainWindow(store, worker_config_path=cfg_path)
                 try:
                     win._load_worker_cfg(force=True)
-                    win._select_backend("deepseek")
+                    win._select_backend("openai_compatible")
                     win._cfg_base_url.setText(base_url)
-                    win._cfg_model.setText("deepseek-reasoner")
                     win._cfg_api_key.setText("key-secret-do-not-leak-9876")
+                    win._on_llm_models_finished(
+                        {"ok": True, "models": ["deepseek-flash", "deepseek-v4-pro"], "error": ""})
+                    win._cfg_model.setCurrentIndex(win._cfg_model.findData("deepseek-flash"))
                     self.assertEqual(win._cfg_api_key.echoMode(), QLineEdit.EchoMode.Password)
                     win._cfg_key_toggle_btn.click()
                     self.assertEqual(win._cfg_api_key.echoMode(), QLineEdit.EchoMode.Normal)
@@ -736,7 +955,7 @@ class DesktopTodoAppTests(unittest.TestCase):
                 s.bind(("127.0.0.1", 0))
                 dead_port = s.getsockname()[1]
             dead_res = test_llm_connection(
-                {**settings, "deepseek_url": f"http://127.0.0.1:{dead_port}/v1"},
+                {**settings, "api_base_url": f"http://127.0.0.1:{dead_port}/v1"},
                 timeout_sec=2.0,
             )
             self.assertFalse(dead_res["ok"])
@@ -796,6 +1015,8 @@ class DesktopTodoAppTests(unittest.TestCase):
                 self.assertIn("微信+QQ+企微 · 4", pill._label.text())
                 self.assertGreaterEqual(win.minimumWidth(), 1090)
                 self.assertGreaterEqual(win.minimumHeight(), 660)
+                if flt.focus_mode:
+                    flt.toggle_focus()
                 self.assertGreaterEqual(flt.minimumWidth(), 430)
 
                 win.resize(win.minimumWidth(), win.minimumHeight())
@@ -804,6 +1025,8 @@ class DesktopTodoAppTests(unittest.TestCase):
                 flt.show()
                 self.app.processEvents()
 
+                self.assertEqual(win._filter, "today")
+                win._set_filter("todo")
                 # Source platform pill counts
                 self.assertEqual(win._m_platform_btns["all"].text(), "全部 (4)")
                 self.assertEqual(win._m_platform_btns["wechat"].text(), "微信 (1)")
@@ -900,6 +1123,7 @@ class DesktopTodoAppTests(unittest.TestCase):
                     )
                     self.assertTrue(paste_res["ok"])
                     self.assertGreaterEqual(paste_res["added_count"], 1)
+                    ctrl_wc.main_window._set_filter("todo")
                     self.assertEqual(ctrl_wc.main_window._m_platform_btns["wecom"].text(), "企微 (1)")
                     self.assertIn("企微待办 · 1", ctrl_wc.pill_widget._label.text())
                 finally:
@@ -1127,7 +1351,7 @@ class DesktopTodoAppTests(unittest.TestCase):
                 self.app.processEvents()
                 self.assertTrue(win._update_banner.isVisible())
 
-                for theme_id in ("obsidian", "porcelain", "qq_midnight", "wecom-indigo"):
+                for theme_id in ("tju", "obsidian", "porcelain", "qq_midnight", "wecom-indigo"):
                     win.set_theme(theme_id)
                     for _ in range(2):
                         self.app.processEvents()
@@ -1169,7 +1393,6 @@ class DesktopTodoAppTests(unittest.TestCase):
                     win._cfg_interval,
                     win._cfg_base_url,
                     win._cfg_model,
-                    win._cfg_model_picker,
                     win._cfg_api_key,
                 )
                 for widget in card1_inputs:
@@ -1186,6 +1409,150 @@ class DesktopTodoAppTests(unittest.TestCase):
                 ctrl.floating_widget.close()
                 ctrl.main_window.close()
                 ctrl.pill_widget.close()
+
+
+class TaskCategoryUiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_native_task_category_controls_and_manager(self):
+        from PySide6.QtCore import Signal
+        from PySide6.QtWidgets import QWidget
+
+        from bridge import task_categories
+        from bridge.task_details import CategoryManagerDialog, TaskDialog
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = InboxStore(Path(tmp) / "inbox.db")
+            store.service.create(title="分类测试")
+            with store.service.transaction() as db:
+                root = task_categories.save_category(db, None, 0, {"name": "课程学习"})
+                child = task_categories.save_category(
+                    db, None, 0, {"name": "高等数学", "parent_id": root["category_id"]}
+                )
+            task = store.service.create(title="高数作业")[0]
+
+            class Parent(QWidget):
+                data_changed = Signal()
+
+            parent = Parent()
+            parent.store = store
+            dialog = TaskDialog(parent, task.id)
+            dialog.category_parent.setCurrentIndex(dialog.category_parent.findData(root["category_id"]))
+            self.assertTrue(dialog.category_child.isEnabled())
+            dialog.category_child.setCurrentIndex(dialog.category_child.findData(child["category_id"]))
+            dialog.pin.setChecked(True)
+            dialog.save()
+            saved = store.service.get(task.id)
+            self.assertEqual(saved.category_id, child["category_id"])
+            self.assertEqual(saved.category_source, "human")
+            self.assertEqual(saved.pinned, 1)
+
+            manager = CategoryManagerDialog(parent, store)
+            self.assertGreaterEqual(manager.list_lay.count(), 2)
+            self.assertTrue(manager.button_ai.isEnabled())
+            manager.close()
+            dialog.close()
+            parent.close()
+            self.app.processEvents()
+
+    def test_floating_category_filter_and_ai_new_suggestion_adoption(self):
+        from PySide6.QtCore import Signal
+        from PySide6.QtWidgets import QLabel, QWidget
+
+        from bridge.task_details import CategoryManagerDialog
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = InboxStore(Path(tmp) / "inbox.db")
+            task, _ = store.service.create(title="数学建模竞赛准备", source_platform="wechat")
+            with store.service.transaction() as db:
+                current = store.service.get(task.id, db)
+                store.service.update(db, current, "ai", "classify", {
+                    "category_id": "", "category_source": "", "category_confidence": 0.8,
+                    "category_suggestion_id": "", "category_suggestion_parent": "科研竞赛",
+                    "category_suggestion_child": "数学建模", "category_needs_review": 1,
+                })
+            state_file = Path(tmp) / "widget.json"
+            state_file.write_text(json.dumps({"mode": "list", "width": 680, "height": 860}), encoding="utf-8")
+            floating = FloatingMiniWidget(store, state_path=state_file)
+            try:
+                self.assertIsNotNone(floating._category_filter)
+                self.assertIsNotNone(floating._category_manage_btn)
+                floating._filter = "todo"
+                floating.refresh_view()
+                self.app.processEvents()
+                labels = [label.text() for label in floating.findChildren(QLabel)]
+                self.assertTrue(any("AI 建议 · 科研竞赛 / 数学建模" in text for text in labels))
+                self.assertTrue(any("AI 待确认" in text for text in labels))
+                item_texts = [floating._category_filter.itemText(i) for i in range(floating._category_filter.count())]
+                self.assertEqual(item_texts[:2], ["全部分类", "未分类"])
+
+                class Parent(QWidget):
+                    data_changed = Signal()
+
+                parent = Parent()
+                parent.store = store
+                manager = CategoryManagerDialog(parent, store)
+                try:
+                    self.assertEqual(len(manager._pending()), 1)
+                    manager._adopt(task.task_uuid)
+                    adopted = store.service.get(task.id)
+                    self.assertEqual(adopted.category_source, "human")
+                    self.assertEqual(adopted.category_suggestion_parent, "")
+                    self.assertEqual(adopted.category_suggestion_child, "")
+                    self.assertFalse(adopted.category_needs_review)
+                finally:
+                    manager.close()
+                    parent.close()
+                floating.refresh_view()
+                self.app.processEvents()
+                item_texts = [floating._category_filter.itemText(i) for i in range(floating._category_filter.count())]
+                self.assertIn("科研竞赛", item_texts)
+                self.assertTrue(any("数学建模" in text for text in item_texts))
+            finally:
+                floating.close()
+                self.app.processEvents()
+
+    def test_native_task_dialog_adopts_ai_new_category_suggestion(self):
+        from PySide6.QtCore import Signal
+        from PySide6.QtWidgets import QWidget
+
+        from bridge.task_details import TaskDialog
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = InboxStore(Path(tmp) / "inbox.db")
+            task, _ = store.service.create(title="数学建模竞赛", source_platform="wechat")
+            with store.service.transaction() as db:
+                current = store.service.get(task.id, db)
+                store.service.update(db, current, "ai", "classify", {
+                    "category_id": "", "category_source": "", "category_confidence": 0.8,
+                    "category_suggestion_id": "", "category_suggestion_parent": "科研竞赛",
+                    "category_suggestion_child": "数学建模", "category_needs_review": 1,
+                })
+
+            class Parent(QWidget):
+                data_changed = Signal()
+
+            parent = Parent()
+            parent.store = store
+            dialog = TaskDialog(parent, task.id)
+            try:
+                self.assertFalse(dialog.category_use.isHidden())
+                self.assertEqual(dialog.category_use.text(), "采用建议并创建分类")
+                dialog.category_use.click()
+                adopted = store.service.get(task.id)
+                self.assertEqual(adopted.category_source, "human")
+                self.assertEqual(adopted.category_suggestion_parent, "")
+                self.assertFalse(adopted.category_needs_review)
+                self.assertEqual(dialog.category_note.text(), "人工分类，已锁定；内置 AI 不会覆盖。")
+                with store._connect() as db:
+                    names = {row["name"] for row in db.execute("SELECT name FROM task_categories")}
+                self.assertEqual(names, {"科研竞赛", "数学建模"})
+            finally:
+                dialog.close()
+                parent.close()
+                self.app.processEvents()
 
 
 if __name__ == "__main__":

@@ -1,0 +1,105 @@
+/* Peiyang theme. Shared by the two offline HTML clients. */
+:root {
+  color-scheme: light;
+  --blue: #014c83;
+  --navy: #012e57;
+  --azure: #255c8e;
+  --ink: #182e45;
+  --muted: #435c74;
+  --line: #dce5ef;
+  --paper: #f3f6fa;
+  --soft: #e7f1fb;
+  --red: #ac3731;
+  --gold: #bc9354;
+  --serif: "Songti SC", "STSong", "SimSun", "Noto Serif CJK SC", serif;
+  --sans: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--paper);
+  color: var(--ink);
+  margin: 0;
+  font: 14px/1.55 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+button, input, textarea, select { color: inherit; font: inherit; }
+button, select { cursor: pointer; }
+button:disabled { opacity: 1; cursor: not-allowed; border-style: dashed; filter: grayscale(.65); }
+:focus-visible { outline: 2px solid #388ad0; outline-offset: 2px; }
+[hidden] { display: none !important; }
+.campus-head {
+  --roof: clamp(280px, 29vw, 430px);
+  display: flex;
+  align-items: center;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: linear-gradient(108deg, #013967 0%, #014c83 46%, #21669b 100%);
+  border-bottom: 3px solid #ceb17b;
+  height: var(--mast, 108px);
+  padding: 0 clamp(24px, 3.2vw, 72px);
+  color: #fff;
+}
+.campus-head::before, .campus-head::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+.campus-head::before {
+  width: 66%;
+  height: 100%;
+  opacity: .45;
+  background: repeating-linear-gradient(118deg, transparent 0 9px, #cde7ff1c 9px 10px);
+  mask-image: linear-gradient(90deg, transparent, #000);
+}
+.campus-head::after {
+  width: var(--roof);
+  height: 100%;
+  background: url("campus.png") no-repeat top 1px right / 100% auto;
+}
+.wordmark { display: block; width: 194px; height: auto; flex-shrink: 0; }
+.product {
+  margin-left: 28px;
+  padding-left: 28px;
+  border-left: 1px solid #ffffff69;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.12;
+  letter-spacing: .11em;
+  white-space: nowrap;
+}
+.product small {
+  margin-top: 7px;
+  display: block;
+  font: 11px/1 "Times New Roman", Times, serif;
+  color: #dae9f7;
+  letter-spacing: .21em;
+}
+.motto {
+  margin-left: auto;
+  margin-right: var(--roof);
+  font: 24px/1 "STKaiti", "KaiTi", var(--serif);
+  letter-spacing: .42em;
+  color: #f4f9ff;
+  white-space: nowrap;
+}
+@media (max-width: 945px) {
+  .motto { display: none; }
+  .campus-head { --roof: 260px; }
+  .wordmark { width: 157px; }
+  .product { font-size: 19px; margin-left: 18px; padding-left: 18px; }
+  .product small { font-size: 9px; }
+}
+@media (max-width: 650px) {
+  .campus-head { --roof: min(56vw, 275px); height: 114px; padding: 16px 20px; flex-direction: column; align-items: flex-start; justify-content: center; gap: 10px; }
+  .campus-head::after { background-position: bottom right; }
+  .wordmark { width: 143px; }
+  .product { font-size: 19px; border: none; padding: 0; margin: 0; }
+  .product small { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0s !important; transition-duration: 0s !important; }
+}

@@ -8,6 +8,8 @@ import json
 import mimetypes
 import re
 import shutil
+import stat
+import unicodedata
 import zipfile
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
@@ -27,12 +29,13 @@ DOC_EXTS = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"}
 # 2) "2026-11-23 14:20:05 张三"
 # 3) "[2026-11-23 14:20:05] 张三:"
 # 4) "张三:" followed by content (WeChat desktop copy format: "昵称:\n消息内容")
-_RE_SENDER_TIME = re.compile(
-    r"^(?P<sender>.{1,60}?)\s+(?P<time>\d{4}[-/]\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?)\s*$"
-)
-_RE_TIME_SENDER = re.compile(
-    r"^\[?(?P<time>\d{4}[-/]\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?)\]?\s+(?P<sender>.{1,60}?)\s*[:：]?\s*$"
-)
+_STAMP = r"(?P<time>\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?\s+\d{1,2}:\d{2}(?::\d{2})?)"
+_RE_SENDER_TIME = re.compile(r"^(?P<sender>.{1,60}?)\s+" + _STAMP + "$")
+_RE_TIME_SENDER = re.compile(r"^\[?" + _STAMP + r"\]?\s+(?P<sender>.{1,60}?)\s*[:：]?$")
+_RE_TIME = re.compile(r"\[?" + _STAMP + r"\]?")
+_RE_NAME = re.compile(r"[^:：，。！？；,!?;<>/\\\[\]\t]{1,40}")
+_RE_DEADLINE = re.compile(r"截止|截至|时间|日期|期限|提交前|之前|以后|^前$|^后$")
+_RE_INLINE_NAME = re.compile(r"[\u3400-\u9fff]{2,4}|[\w.-]{1,20}(?:老师|同学)|[A-Za-z][\w.-]{0,24}")
 _RE_WECHAT_COPY_HEADER = re.compile(
     r"^(?P<sender>[^\s:：][^\r\n:：]{0,40})[:：]\s*$"
 )
@@ -148,6 +151,50 @@ def classify_file(path: Path) -> str:
     return "other"
 
 
+def _headers(lines):
+    """A bare timestamp is not a boundary. Require a plausible adjacent name and a body."""
+    headers = {}
+    names = set()
+    index = 0
+    body_start = 0
+    time_first = None
+    marked = False
+    while index < len(lines):
+        line = lines[index].strip()
+        match = ":" in line and (_RE_SENDER_TIME.match(line) or _RE_TIME_SENDER.match(line))
+        if match and (not headers or not _RE_DEADLINE.search(match["sender"])):
+            name, stamp, width = match["sender"], match["time"], 1
+        elif line and index + 2 < len(lines):
+            following = lines[index + 1].strip()
+            first = _RE_TIME.fullmatch(line) if ":" in line else None
+            stamp_match = first or (":" in following and _RE_TIME.fullmatch(following))
+            if not stamp_match:
+                index += 1
+                continue
+            name = following if first else line
+            boundary = not index or not lines[index - 1].strip() or name.startswith("·")
+            # In a bulleted transcript an unmarked line in the middle of a paragraph
+            # has no independent sender signal. Keep its neighbouring date in the body.
+            inline = (time_first in (None, bool(first)) and _RE_INLINE_NAME.fullmatch(name)
+                      and (not marked or name.endswith(("老师", "同学")) or len(name) == 2))
+            if (not _RE_NAME.fullmatch(name) or _RE_DEADLINE.search(name)
+                    or (headers and index == body_start) or not (boundary or name in names or inline)):
+                index += 1
+                continue
+            stamp, width = stamp_match["time"], 2
+            time_first = bool(first)
+            marked = name.startswith("·")
+        else:
+            index += 1
+            continue
+        name = name.removeprefix("·").strip()
+        names.add(name)
+        headers[index] = (name, stamp, width)
+        index += width
+        body_start = index
+    return headers
+
+
 def parse_wechat_chat_text(text: str) -> list[ChatMessage]:
     """Parse common WeChat exported / copied chat transcripts into structured messages."""
     text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
@@ -169,23 +216,19 @@ def parse_wechat_chat_text(text: str) -> list[ChatMessage]:
         cur_buf = []
 
     # First pass: try timestamped headers (most accurate)
-    has_timestamped = any(_RE_SENDER_TIME.match(ln.strip()) or _RE_TIME_SENDER.match(ln.strip()) for ln in lines)
-
-    if has_timestamped:
-        for ln in lines:
+    headers = _headers(lines)
+    if headers:
+        for index, ln in enumerate(lines):
             stripped = ln.strip()
-            dm = _RE_DATE_DIVIDER.match(stripped)
+            dm = stripped.startswith(("—", "-", "=")) and _RE_DATE_DIVIDER.match(stripped)
             if dm:
                 current_date = dm.group(1)
                 continue
-            m1 = _RE_SENDER_TIME.match(stripped)
-            m2 = _RE_TIME_SENDER.match(stripped) if not m1 else None
-            if m1 or m2:
+            if index in headers:
                 flush()
-                m = m1 or m2
-                assert m is not None
-                cur_sender = m.group("sender").strip()
-                cur_time = m.group("time").strip()
+                cur_sender, cur_time, _ = headers[index]
+            elif index - 1 in headers and headers[index - 1][2] == 2:
+                continue
             else:
                 if cur_sender:
                     cur_buf.append(ln)
@@ -202,7 +245,7 @@ def parse_wechat_chat_text(text: str) -> list[ChatMessage]:
     if copy_headers >= 2:
         for ln in lines:
             stripped = ln.strip()
-            dm = _RE_DATE_DIVIDER.match(stripped)
+            dm = stripped.startswith(("—", "-", "=")) and _RE_DATE_DIVIDER.match(stripped)
             if dm:
                 current_date = dm.group(1)
                 continue
@@ -246,60 +289,113 @@ def _fix_zip_filename(info: zipfile.ZipInfo) -> str:
     return info.filename
 
 
+MAX_ENTRIES = 2000
+MAX_ENTRY_BYTES = 256 << 20
+MAX_TOTAL_BYTES = 1 << 30
+_DEVICE = re.compile(r"(?i)(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9]|LPT[1-9])(?: *\.|$)")
+
+
+def _zip_plan(zf):
+    infos = zf.infolist()
+    if len(infos) > MAX_ENTRIES:
+        raise ValueError("ZIP 条目过多")
+    plan, entries = [], {}
+    total = 0
+    for info in infos:
+        name = _fix_zip_filename(info).replace("\\", "/")
+        parts = [p for p in name.removesuffix("/").split("/") if p != "."]
+        norm = tuple(unicodedata.normalize("NFKC", part).casefold() for part in parts)
+        if ("\0" in info.orig_filename or stat.S_ISLNK(info.external_attr >> 16)
+                or info.external_attr & 0x400 or info.flag_bits & 1 or not parts
+                or any(not p or p.endswith((" ", ".")) or _DEVICE.match(p)
+                       or re.search(r'[<>:"/\\|?*\x00-\x1f]', p) for p in norm)):
+            raise ValueError("ZIP 路径、链接或加密条目不安全")
+        if norm in entries:
+            raise ValueError("ZIP 存在同名条目")
+        entries[norm] = info.is_dir()
+        total += info.file_size
+        if info.file_size > MAX_ENTRY_BYTES or total > MAX_TOTAL_BYTES:
+            raise ValueError("ZIP 展开大小超限")
+        if info.file_size > (10 << 20) and info.file_size > 200 * info.compress_size:
+            raise ValueError("ZIP 压缩比异常")
+        if not info.is_dir():
+            plan.append((info, Path(*parts)))
+    # A file and its first descendant are adjacent in component order. Avoid
+    # constructing every path prefix (quadratic memory for a deeply nested name).
+    ordered = sorted(entries)
+    for parent, child in zip(ordered, ordered[1:]):
+        if not entries[parent] and child[:len(parent)] == parent:
+            raise ValueError("ZIP 存在文件目录冲突")
+    return plan
+
+
+def _chat_source(paths):
+    """Pick one transcript. A fallback note from parse_wechat_chat_text is not evidence of a chat."""
+    candidates = sorted((p for p in paths if p.suffix.lower() in {".txt", *HTML_EXTS}),
+                        key=lambda p: (len(p.parts), p.name.casefold()))
+    for path in candidates:
+        if path.name.casefold() == "聊天记录.txt":
+            return path
+    best, highest = None, 0
+    for path in candidates:
+        with path.open("rb") as src:
+            sample = decode_bytes_safely(src.read(65536))
+        lines = (strip_html(sample) if path.suffix.lower() in HTML_EXTS else sample).splitlines()
+        count = len(_headers(lines))
+        if (not count and re.search(r"聊天|微信|chat", path.stem, re.I)
+                and sum(bool(_RE_WECHAT_COPY_HEADER.match(s.strip())) for s in lines) >= 2):
+            count = 1
+        if count > highest:
+            best, highest = path, count
+    return best
+
+
+def _chat_materials(paths, archive=""):
+    main = _chat_source(paths)
+    texts, attachments = [], []
+    for path in paths:
+        if path == main:
+            text = decode_bytes_safely(path.read_bytes()).strip()
+            if path.suffix.lower() in HTML_EXTS:
+                text = strip_html(text)
+            if text:
+                texts.append(text)
+                continue
+        attachments.append(AttachmentInfo(
+            name=path.name, path=str(path.resolve()), kind=classify_file(path),
+            size_bytes=path.stat().st_size, mime_type=mimetypes.guess_type(path.name)[0] or "",
+            source_zip=archive,
+        ))
+    return texts, attachments, main.stem if main else Path(archive).stem
+
+
 def _extract_wechat_zip(
     zip_path: Path,
     extract_root: Path,
 ) -> tuple[list[str], list[AttachmentInfo], str]:
-    """Extract a WeChat merged-forward ZIP archive safely and collect chat texts + attachments."""
-    texts: list[str] = []
-    attachments: list[AttachmentInfo] = []
-    inferred_title = zip_path.stem
+    from .task_workspace import inside
 
-    extract_root.mkdir(parents=True, exist_ok=True)
+    paths = []
+    total = 0
     with zipfile.ZipFile(zip_path, "r") as zf:
-        for info in zf.infolist():
-            if info.is_dir():
-                continue
-            decoded_name = _fix_zip_filename(info)
-            rel_parts = [p for p in Path(decoded_name.replace("\\", "/")).parts if p not in ("", ".", "..")]
-            if not rel_parts:
-                continue
-            safe_rel = Path(*[_safe_filename(p) for p in rel_parts])
-            dest = extract_root / safe_rel
+        plan = _zip_plan(zf)
+        if extract_root.is_symlink() or getattr(extract_root, "is_junction", lambda: False)():
+            raise ValueError("ZIP 解压目录不安全")
+        for info, relative in plan:
+            dest = inside(extract_root, relative)
             dest.parent.mkdir(parents=True, exist_ok=True)
-
-            # Avoid zip-slip by ensuring dest stays under extract_root
-            if not str(dest.resolve()).startswith(str(extract_root.resolve())):
-                continue
-
-            data = zf.read(info)
-            dest.write_bytes(data)
-
-            ext = dest.suffix.lower()
-            if ext in TEXT_EXTS:
-                content = decode_bytes_safely(data).strip()
-                if content:
-                    texts.append(content)
-                    if inferred_title == zip_path.stem and dest.stem:
-                        inferred_title = dest.stem
-            elif ext in HTML_EXTS:
-                content = strip_html(decode_bytes_safely(data))
-                if content:
-                    texts.append(content)
-            else:
-                mime, _ = mimetypes.guess_type(str(dest))
-                attachments.append(
-                    AttachmentInfo(
-                        name=dest.name,
-                        path=str(dest.resolve()),
-                        kind=classify_file(dest),
-                        size_bytes=len(data),
-                        mime_type=mime or "",
-                        source_zip=zip_path.name,
-                    )
-                )
-
-    return texts, attachments, inferred_title
+            size = 0
+            with zf.open(info) as src, dest.open("xb") as dst:
+                while chunk := src.read(1 << 20):
+                    size += len(chunk)
+                    total += len(chunk)
+                    if size > min(info.file_size, MAX_ENTRY_BYTES) or total > MAX_TOTAL_BYTES:
+                        raise ValueError("ZIP 实际展开大小超限")
+                    dst.write(chunk)
+            if size != info.file_size:
+                raise ValueError("ZIP 条目长度不符")
+            paths.append(dest)
+    return _chat_materials(paths, zip_path.name)
 
 
 def render_bundle_markdown(

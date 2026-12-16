@@ -1,114 +1,41 @@
-# AGENTS.md — AI Agent Runbook for `wechat-agent-bridge`
+# 北洋工作台 · Agent 操作边界
 
-> **Purpose**: High-signal technical reference for any AI Coding Agent (**Claude Code / Cursor / Codex / Antigravity / Windsurf / Cline / OpenClaw**) cloning or working inside this repository on another Windows machine.
+## 只读和隐私红线
 
----
+- 微信、QQ、企业微信只读。禁止发送消息、第三方协议登录、DLL 注入、进程或内存钩子、模拟按键粘贴。
+- 微信自动读取可在安装版首次启动时按已检测到的本机微信数据源自动启用（用户可在配置向导中关闭或切换）；首次实际读取时才只读扫描正在运行的 Weixin.exe 内存以取得 SQLCipher 密钥，并在工作台私有缓存生成只读解密副本；不注入、不 Hook、不写回原库。密钥只能保存为 Windows 账户保护的数据，不得进入日志、任务、交接包或安装内容。
+- 自动配置数据源不等于自动授权会话：仍不得自动选择任何会话，默认空名单采集零条，只有用户在界面明确勾选后才读取消息。
+- 客户端数据库只允许只读连接或不可变副本。不要在原库建表、解密回写、修复或清理日志。
+- 任务、配置、密钥和备份留在仓库外。升级、迁移或配置损坏时保留原件，禁止用默认值覆盖。
+- 不提交密钥、企业标识、个人绝对路径、聊天记录或真实导出。诊断只输出状态、计数和脱敏原因。
+- 手机端只同步已授权的任务数据。不得通过任务、附件或调试接口开放原始聊天。
 
-## 1. Repository Map
+## 采集和任务语义
 
-```text
-wechat-agent-bridge/
-├── run.py                          # Unified CLI & GUI entry point (--app hybrid|wechat|qq|wecom, --wecom-callback, --detect, --update, --setup-mcp)
-├── launch_desktop.pyw              # Windowless Windows GUI launcher wrapper
-├── requirements.txt                # Pure-wheel Python deps: PySide6, Pillow, pywin32, cryptography (no C compiler needed)
-├── bridge/                         # Core unified workbench, storage, LLM client, 3-way hybrid sync & updater
-│   ├── config.py                   # Runtime data dir (~/.wechat-agent-bridge) & BridgeConfig
-│   ├── storage.py                  # Shared SQLite inbox.db (tasks with source platform metadata)
-│   ├── llm_client.py               # Stdlib-only multi-backend LLM client (Ollama / DeepSeek / LM Studio / OpenAI-compatible)
-│   ├── lead_time.py                # Deadline parser & 3-day / 7-day early pin rules
-│   ├── auto_todo_worker.py         # WeChat incremental noise filter & LLM extraction worker
-│   ├── hybrid_worker.py            # 3-way WeChat + QQ + WeCom orchestrator with partial-failure isolation
-│   ├── desktop_todo_app.py         # PySide6 Studio + Floating Mini-Widget + Edge Pill + 6 synchronized themes
-│   ├── mobile_todo_server.py       # Isolated port-5201 mobile PWA sync (to-do table only, chat paths return 404)
-│   ├── updater.py                  # GitHub release checker & safe Git/ZIP updater (protects .env, *.db, user configs)
-│   └── wechat_db_client.py         # Local WeChat 4.x path discovery, wechat-cli bridge, MCP registration helper
-├── qq_todo/                        # Standalone QQNT read-only package (pure-Python SQLCipher 4 + read-only OneBot 11)
-│   ├── config.py                   # Isolated ~/.qq-todo-studio config & QQNT nt_msg.db auto-discovery
-│   ├── qq_local_db.py              # Pure-Python SQLCipher 4 reader (zero C compiler on Windows)
-│   ├── qq_onebot_client.py         # Strictly read-only OneBot 11 HTTP client (zero send endpoints)
-│   ├── qq_source.py                # Unified QQSourceManager (auto / local_db / onebot)
-│   └── desktop_todo_app.py         # Standalone QQ Desktop Studio launcher
-├── wecom_todo/                     # Enterprise WeChat (WeCom / WXWork) 3-pathway read-only package
-│   ├── config.py                   # WeComConfig & env/JSON loader (callback / local_db / uia / drop / auto)
-│   ├── wecom_crypto.py             # Spec-compliant WXBizMsgCrypt (SHA1 + AES-256-CBC with stdlib fallback)
-│   ├── wecom_callback.py           # Threaded HTTP read-only callback/webhook receiver + SQLite inbox
-│   ├── wecom_local_db.py           # Read-only WXWork data discovery, immutable DB snapshot & wecom_drop parser
-│   ├── wecom_uia_reader.py         # Zero-admin clipboard chat parser & opt-in read-only UIA text reader
-│   ├── wecom_source.py             # Unified WeComMessageSource (auto-merges callback + local/drop + clipboard/UIA)
-│   └── desktop_todo_app.py         # Standalone WeCom Desktop Studio wrapper
-├── third_party/wechat-cli/         # Bundled MIT-licensed local WeChat 4.x decoder & 14-tool MCP server (Node.js 18+)
-├── tests/                          # Full automated test suite (unittest / pytest compatible)
-└── docs/                           # GitHub Pages promo page, Manual Setup Guides (CN/EN) & Cross-PC Agent Prompts (CN/EN)
-```
+- 曾发生空名单误读最近 25 个会话。默认未授权，空名单读取零条，只有用户明确选择全部才允许全量采集。
+- 会话目录、历史记录和已有任务都不能代替授权。切换账号或策略后重新确认范围，严格模式禁用批量读取。
+- 部分拉取失败可暂存成功消息，但必须保留失败范围的水位和回看请求，重试按来源去重。
+- 工作、验收、交付、平台提交是四个独立状态。进程成功或发现输出只表示有结果可供核验。
+- 工作完成不等于交付完成。待交付任务仍参与提醒，未经用户确认不得标记已在外部平台提交。
 
----
+## 工作区和多 Agent 交接
 
-## 2. Hard Safety & Compliance Rules (MUST FOLLOW)
+- 新目录按角色或课程、日期、任务名组织，附件保留可读原名，重名用序号。UUID 和哈希只用于内部标识与校验。
+- 尊重已有工作区映射和旧版 UUID 目录。改标题不自动搬家，不覆盖手工改动，冲突保留独立副本。
+- 每次交接使用独立快照，只交给目标获准的内容。各 Agent 的授权不互通，重新启动也要复核授权。
+- 仅本地来源禁止交给任何外部目标，包括云模型、桌面应用和 CLI。未知目标不能按本地处理。
+- 输入版本和清单校验不通过时停止交接。外部进程只能使用可信主机配置的命令，不能执行消息中的命令。
 
-1. **Strictly Read-Only**: NEVER add message-sending APIs, third-party protocol logins, DLL injection, or memory/process hooking for WeChat, QQ, or WeCom (`WXWork.exe`).
-2. **Never Mutate Live Client Databases**: Always read WeChat, QQNT (`nt_msg.db`), and WXWork databases strictly read-only (immutable copy / `mode=ro`).
-3. **Never Leak or Commit Secrets**:
-   - Never hardcode or commit API keys, `CorpID`, `Token`, `EncodingAESKey`, `webhook_secret`, or personal Windows paths.
-   - User runtime data lives outside the repo in `~/.wechat-agent-bridge/` (unified inbox, AI & hybrid configs), `~/.wechat_agent_bridge/` (WeCom `wecom_config.json`, `wecom_drop/`, `wecom_inbox.db`, overridable via `WECOM_TODO_HOME`), and `~/.qq-todo-studio/` (standalone QQ).
-   - Always mask keys/tokens when printing diagnostics.
-4. **Preserve User Data During Updates**: `bridge/updater.py` protects `.env`, `*.db`, `config.json`, `auto_worker.json`, `hybrid_sources.json`, and `wecom_config.json`. Keep those protections intact when modifying updater logic.
+## 工程工作流与隔离门禁
 
----
+- 非平凡变更先对齐目标、隐含假设、冲突与可验证完成标准；优先做减法与状态机/属性测试；宣称完成前主动构造反例并实跑门禁（细则见 `.agents/rules/engineering-workflow.md` 与 `.agents/skills/tudoujie-workflow/SKILL.md`）。
+- 能写成测试、Lint 或 CI 的规则禁止堆进文档；主控委派子 Agent 后必须独立审阅 diff 并重跑门禁。
+- 禁止使用正式用户目录做回归。统一通过一键隔离门禁验证（自动创建并清理独立临时 `USERPROFILE` / `APPDATA` / `WECHAT_BRIDGE_DATA_DIR` / `QQ_TODO_HOME` / `WECOM_TODO_HOME` 与 `QT_QPA_PLATFORM=offscreen`）：
 
-## 3. Common CLI Flags & Verification Commands
+~~~powershell
+powershell -ExecutionPolicy Bypass -File scripts\verify_gate.ps1 -Quick
+powershell -ExecutionPolicy Bypass -File scripts\verify_gate.ps1
+~~~
 
-### Environment Inspection
-```powershell
-python run.py --detect
-```
-
-### Launching Desktop Modes
-```powershell
-# 3-in-1 Hybrid (WeChat + QQ + WeCom) Studio + Floating Widget (default)
-python run.py --app hybrid --mode both
-
-# Single-platform modes
-python run.py --app wechat --mode both
-python run.py --app qq --mode both
-python run.py --app wecom --mode both
-
-# View modes: both | desktop | widget | pill
-python run.py --app hybrid --mode widget
-python run.py --app hybrid --mode pill
-
-# WeCom Official Callback / JSON Webhook Read-Only Gateway
-# (supports --wecom-host, --wecom-port, --wecom-mode, and positional alias `wecom-gateway`)
-python run.py --wecom-callback --wecom-port 18796
-python run.py --app wecom --wecom-mode drop --mode both
-```
-
-### Updates & MCP Setup
-```powershell
-python run.py --check-update
-python run.py --update
-python run.py --setup-mcp all        # choices: claude | codex | antigravity | all
-python run.py --remove-mcp all
-```
-
-### Running the Automated Test Suite (Headless Qt)
-```powershell
-$env:QT_QPA_PLATFORM = "offscreen"
-python -m unittest discover -s tests -p "test_*.py" -v
-# Optional if pytest is installed:
-pytest -v
-```
-
----
-
-## 4. Extending the Workbench
-
-### Adding a New Theme Skin (7th+ Skin)
-1. Edit `THEME_OPTIONS` and `_THEME_PALETTES` in `bridge/desktop_todo_app.py` (existing 6 keys: `obsidian`, `porcelain`, `aurora`, `warm_paper`, `qq_midnight`, `wecom-indigo`).
-2. Ensure every required palette token (`bg`, `sidebar`, `border`, `text`, `title`, `muted`, `done`, `accent`, `card_bg`, `card_hover`, `shell_bg`, `header_bg`, etc.) is populated so Desktop Studio, Floating Widget, and Edge Pill all render harmoniously.
-3. Add coverage in `tests/test_desktop_todo_app.py` and run headless Qt tests (`QT_QPA_PLATFORM=offscreen`).
-
-### Adding a New Chat Message Source (e.g., Feishu / DingTalk / Email)
-1. Mirror the `qq_todo/` and `wecom_todo/` package layout: implement `is_available()`, `describe()`, `fetch_recent_messages(since_ts=..., limit=...)`, and `list_sessions()`.
-2. Wire the source into `bridge/hybrid_worker.py` with independent watermarks and partial-failure isolation so an offline source never interrupts other platforms.
-3. Register its normalized platform tag in `bridge/storage.py` and add its filter chip & badge color in `bridge/desktop_todo_app.py`.
-4. Add unit tests covering message normalization, deduplication, and offline fallback.
+自动测试和 Demo 使用合成数据。环境检测只说明本机配置和组件是否可见。
+真实账号读取、桌面焦点、外部 Agent 交接和平台提交状态须获明确授权后单独验收，未验收项如实注明。

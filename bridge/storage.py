@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -31,6 +32,43 @@ class TaskItem:
     completed_at: str
     source_platform: str = "wechat"  # wechat | qq | wecom | manual
 
+    task_uuid: str = ''
+    revision: int = 1
+    updated_at: str = ''
+    kind: str = 'task'
+    decision: str = 'accepted'
+    scheduled_date: str = ''
+    starts_at: str = ''
+    due_precision: str = ''
+    time_raw: str = ''
+    time_origin: str = ''
+    timezone: str = 'local'
+    notes: str = ''
+    submission_status: str = 'unknown'
+    deferred_until: str = ''
+    defer_reason: str = ''
+    manual_fields: str = ''
+    pinned: int = 0
+    initiator: str = ''
+    delivery_status: str = 'none'
+    # Local organization: at most one two-level category, plus the source of
+    # the assignment so an AI rerun never overwrites a human decision.
+    category_id: str = ''
+    category_source: str = ''
+    category_confidence: float = 0.0
+    category_suggestion_id: str = ''
+    category_needs_review: int = 0
+    category_suggestion_parent: str = ''
+    category_suggestion_child: str = ''
+
+    @property
+    def finished(self):
+        return self.status=="done" and self.delivery_status!="pending"
+
+    @property
+    def task_id(self) -> str:
+        return self.task_uuid
+
     @property
     def source_app(self) -> str:
         return self.source_platform
@@ -47,7 +85,7 @@ def normalize_source_platform(
     source_bundle_id: str = "",
     source_title: str = "",
 ) -> str:
-    """Normalize or infer a task's source platform (`wechat` | `qq` | `wecom` | `manual`)."""
+    """Normalize the platform and preserve explicit names such as course and import."""
     raw = str(source_platform or "").strip().lower()
     if raw:
         if raw in ("qq", "qq_local_db", "qq_onebot", "qq_group"):
@@ -126,12 +164,18 @@ class InboxStore:
         ensure_data_dirs()
         self.db_path = db_path or INBOX_DB_PATH
         self._init_schema()
+        from .task_service import TaskService
+        self.service = TaskService(self)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=15)
         conn.row_factory = sqlite3.Row
         try:
+            conn.execute("PRAGMA busy_timeout=15000")
+            conn.execute("PRAGMA foreign_keys=ON")
+            if getattr(self, "_wal", False):
+                conn.execute("PRAGMA synchronous=NORMAL")
             with conn:
                 yield conn
         finally:
@@ -139,7 +183,8 @@ class InboxStore:
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
-            conn.executescript(
+            from .migration import migrate
+            migrate(conn, self.db_path,
                 """
                 CREATE TABLE IF NOT EXISTS bundles (
                     bundle_id TEXT PRIMARY KEY,
@@ -209,48 +254,87 @@ class InboxStore:
                 CREATE INDEX IF NOT EXISTS idx_sync_logs_time ON sync_logs(id DESC);
                 """
             )
+            # Also initialize on existing v3 databases, where migrate() is a no-op.
+            from .reminders import ensure_schema
+            ensure_schema(conn, self.db_path)
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_dirs'").fetchone():
+                conn.execute("""CREATE TABLE IF NOT EXISTS workspace_dirs(
+                    task_id TEXT PRIMARY KEY REFERENCES tasks(task_uuid),
+                    rel_path TEXT NOT NULL COLLATE NOCASE UNIQUE)""")
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            from . import routines
 
-            # Safe idempotent migration for legacy databases missing `source_platform`
-            cols = {
-                str(r["name"]).lower()
-                for r in conn.execute("PRAGMA table_info(tasks)").fetchall()
-            }
-            if "source_platform" not in cols:
-                conn.execute(
-                    "ALTER TABLE tasks ADD COLUMN source_platform TEXT NOT NULL DEFAULT 'wechat'"
-                )
-                conn.execute(
-                    """
-                    UPDATE tasks
-                    SET source_platform = 'qq'
-                    WHERE lower(source_bundle_id) LIKE 'qq:%'
-                       OR lower(source_title) LIKE 'qq%'
-                    """
-                )
-                conn.execute(
-                    """
-                    UPDATE tasks
-                    SET source_platform = 'manual'
-                    WHERE source_platform = 'wechat'
-                      AND (
-                          lower(source_bundle_id) = 'manual'
-                          OR source_title IN ('', '手动新建', '手动添加', '桌面软件添加', '桌面小浮窗', '桌面工作台')
-                      )
-                    """
-                )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_tasks_platform ON tasks(source_platform, status, id DESC)"
-            )
+            routines.ensure_schema(conn)
+            conn.execute("""CREATE TABLE IF NOT EXISTS workspace_prefs(
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL)""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS workspace_spaces(
+                space_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                folder TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                external_path TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL)""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS task_spaces(
+                task_id TEXT PRIMARY KEY REFERENCES tasks(task_uuid) ON DELETE CASCADE,
+                space_id TEXT NOT NULL REFERENCES workspace_spaces(space_id) ON DELETE CASCADE)""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS task_subtasks(
+                subtask_id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL REFERENCES tasks(task_uuid) ON DELETE CASCADE,
+                title TEXT NOT NULL, position INTEGER NOT NULL,
+                duration_seconds INTEGER NOT NULL DEFAULT 1500,
+                elapsed_seconds REAL NOT NULL DEFAULT 0,
+                started_at TEXT NOT NULL DEFAULT '', done INTEGER NOT NULL DEFAULT 0,
+                completed_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+            conn.execute("""CREATE INDEX IF NOT EXISTS idx_subtasks_task_pos
+                            ON task_subtasks(task_id,position,created_at)""")
+            conn.execute("""CREATE INDEX IF NOT EXISTS idx_subtasks_running
+                            ON task_subtasks(started_at) WHERE started_at != ''""")
+            # Materialize the heartbeat in the writer's transaction. Same-second
+            # edits, deletions and reminder acknowledgements must all be visible.
+            conn.execute("CREATE TABLE IF NOT EXISTS local_version(id INTEGER PRIMARY KEY, seq INTEGER NOT NULL)")
+            conn.execute("INSERT OR IGNORE INTO local_version VALUES(1,0)")
+            for table in (
+                "tasks",
+                "sync_logs",
+                "task_subtasks",
+                "reminders",
+                "routines",
+                "routine_logs",
+                "workspace_prefs",
+                "workspace_spaces",
+                "task_spaces",
+                "task_categories",
+            ):
+                for op in ("INSERT", "UPDATE", "DELETE"):
+                    conn.execute(f"""CREATE TRIGGER IF NOT EXISTS version_{table}_{op}
+                        AFTER {op} ON {table} BEGIN UPDATE local_version SET seq=seq+1 WHERE id=1; END""")
+            # Reuse the schema connection. Retention must run on every open, even for paused sources.
+            from .ingestion import purge_expired
+            purge_expired(conn)
+            # Only switch the journal after migration checks and backups have succeeded.
+            conn.commit()
+            try:
+                self._wal = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+                if self._wal:
+                    conn.execute("PRAGMA synchronous=NORMAL")
+            except sqlite3.OperationalError as exc:
+                self._wal = False
+                logging.warning("数据库沿用默认日志设置 %s", type(exc).__name__)
 
-    def save_bundle(self, bundle: ParsedBundle, queued_for_merge: bool = False) -> None:
-        with self._connect() as conn:
+    def save_bundle(self, bundle: ParsedBundle, queued_for_merge: bool = False, *, db=None) -> None:
+        with self.service.transaction(db) as conn:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO bundles (
+                INSERT INTO bundles (
                     bundle_id, title, source, created_at, bundle_dir, markdown_path,
                     plain_text, markdown_text, messages_json, participants_json,
                     attachments_json, urls_json, original_archives_json, batch_count, queued_for_merge
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(bundle_id) DO UPDATE SET queued_for_merge=excluded.queued_for_merge,
+                title=excluded.title,plain_text=excluded.plain_text,markdown_text=excluded.markdown_text,
+                messages_json=excluded.messages_json,attachments_json=excluded.attachments_json
                 """,
                 (
                     bundle.bundle_id,
@@ -437,96 +521,12 @@ class InboxStore:
 
     # ── Tasks & Hourly Sync Logs ────────────────────────────────────────────
 
-    def _row_to_task(self, r: sqlite3.Row) -> TaskItem:
-        keys = set(r.keys())
-        raw_platform = r["source_platform"] if "source_platform" in keys else None
-        platform = normalize_source_platform(
-            raw_platform,
-            source_bundle_id=r["source_bundle_id"],
-            source_title=r["source_title"],
-        )
-        return TaskItem(
-            id=int(r["id"]),
-            title=r["title"],
-            detail=r["detail"],
-            owner=r["owner"],
-            deadline=r["deadline"],
-            priority=r["priority"],
-            status=r["status"],
-            source_bundle_id=r["source_bundle_id"],
-            source_title=r["source_title"],
-            fingerprint=r["fingerprint"],
-            created_at=r["created_at"],
-            completed_at=r["completed_at"],
-            source_platform=platform,
-        )
+    @staticmethod
+    def _row_to_task(r: sqlite3.Row) -> TaskItem:
+        return TaskItem(**{k: r[k] for k in TaskItem.__dataclass_fields__})
 
-    def add_task(
-        self,
-        *,
-        title: str,
-        detail: str = "",
-        owner: str = "",
-        deadline: str = "",
-        priority: str = "normal",
-        source_bundle_id: str = "",
-        source_title: str = "",
-        source_platform: str | None = None,
-        source_app: str | None = None,
-        deduplicate: bool = True,
-    ) -> tuple[TaskItem, bool]:
-        clean_title = " ".join(title.strip().split())[:120]
-        if not clean_title:
-            raise ValueError("Task title cannot be empty")
-        prio = priority if priority in ("high", "normal", "low") else "normal"
-        effective_platform = source_platform if source_platform is not None else source_app
-        platform = normalize_source_platform(
-            effective_platform,
-            source_bundle_id=source_bundle_id,
-            source_title=source_title,
-        )
-        fp = task_fingerprint(clean_title)
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-        with self._connect() as conn:
-            if deduplicate and fp:
-                existing = conn.execute(
-                    "SELECT * FROM tasks WHERE fingerprint = ? AND status IN ('todo', 'done') ORDER BY id DESC LIMIT 1",
-                    (fp,),
-                ).fetchone()
-                if existing is not None:
-                    # Never reopen or mutate a task the user has already ticked done
-                    if str(existing["status"]) == "done":
-                        return self._row_to_task(existing), False
-                    # Merge fresh detail/deadline if existing lacked it
-                    if detail and not existing["detail"]:
-                        conn.execute("UPDATE tasks SET detail = ? WHERE id = ?", (detail[:400], existing["id"]))
-                        existing = conn.execute("SELECT * FROM tasks WHERE id = ?", (existing["id"],)).fetchone()
-                    return self._row_to_task(existing), False
-
-            cur = conn.execute(
-                """
-                INSERT INTO tasks (
-                    title, detail, owner, deadline, priority, status,
-                    source_bundle_id, source_title, source_platform,
-                    fingerprint, created_at, completed_at
-                ) VALUES (?, ?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?, '')
-                """,
-                (
-                    clean_title,
-                    detail.strip()[:400],
-                    owner.strip()[:40],
-                    deadline.strip()[:40],
-                    prio,
-                    source_bundle_id,
-                    source_title[:80],
-                    platform,
-                    fp,
-                    now,
-                ),
-            )
-            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (cur.lastrowid,)).fetchone()
-            return self._row_to_task(row), True
+    def add_task(self, **fields) -> tuple[TaskItem, bool]:
+        return self.service.create(**fields)
 
     def list_tasks(
         self,
@@ -538,6 +538,8 @@ class InboxStore:
         clauses: list[str] = []
         params: list[Any] = []
 
+        if not include_archived:
+            clauses.append("decision != 'ignored'")
         if status is not None and str(status).strip() != "":
             st = str(status).strip().lower()
             if st != "all":
@@ -547,9 +549,9 @@ class InboxStore:
             if include_done and include_archived:
                 pass
             elif include_done:
-                clauses.append("status IN ('todo', 'done')")
+                clauses.append("status IN ('todo', 'doing', 'review', 'done') AND decision != 'ignored'")
             else:
-                clauses.append("status = 'todo'")
+                clauses.append("(status IN ('todo','doing','review') OR status='done' AND delivery_status='pending') AND decision='accepted'")
 
         sp_raw = str(source_platform or "").strip().lower()
         if sp_raw and sp_raw != "all":
@@ -559,7 +561,7 @@ class InboxStore:
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"""
-            SELECT * FROM tasks
+            SELECT {','.join(TaskItem.__dataclass_fields__)} FROM tasks
             {where_sql}
             ORDER BY
                 CASE status WHEN 'todo' THEN 0 WHEN 'done' THEN 1 ELSE 2 END ASC,
@@ -567,8 +569,8 @@ class InboxStore:
                 id DESC
         """
         with self._connect() as conn:
-            rows = conn.execute(sql, tuple(params)).fetchall()
-            return [self._row_to_task(r) for r in rows]
+            conn.row_factory = None
+            return [TaskItem(*row) for row in conn.execute(sql, params)]
 
     def count_tasks_by_platform(self, status: str = "todo") -> dict[str, int]:
         """Return task counts broken down by platform (`all`, `wechat`, `qq`, `manual`)."""
@@ -582,7 +584,7 @@ class InboxStore:
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT source_platform, COUNT(*) AS cnt FROM tasks WHERE status IN ('todo', 'done') GROUP BY source_platform"
+                    "SELECT source_platform, COUNT(*) AS cnt FROM tasks WHERE status IN ('todo', 'doing', 'review', 'done') AND decision != 'ignored' GROUP BY source_platform"
                 ).fetchall()
         for r in rows:
             plat = normalize_source_platform(str(r["source_platform"] or "wechat"))
@@ -595,15 +597,15 @@ class InboxStore:
         return counts
 
     def import_from_qq_store(self, qq_db_path: Path) -> int:
-        """Import tasks from a standalone `qq_todo` SQLite DB, deduplicating via fingerprint."""
+        """Import using the source database and stable row ID."""
         src_path = Path(qq_db_path)
         if not src_path.is_file():
             return 0
 
         try:
-            src_conn = sqlite3.connect(f"file:{src_path.resolve()}?mode=ro", uri=True, timeout=10)
+            src_conn = sqlite3.connect(src_path.resolve().as_uri()+"?mode=ro", uri=True, timeout=10)
         except sqlite3.Error:
-            src_conn = sqlite3.connect(str(src_path), timeout=10)
+            return 0
         src_conn.row_factory = sqlite3.Row
         try:
             tbl = src_conn.execute(
@@ -612,6 +614,12 @@ class InboxStore:
             if tbl is None:
                 return 0
             rows = src_conn.execute("SELECT * FROM tasks ORDER BY id ASC").fetchall()
+            plans = {}
+            if src_conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_meta'").fetchone():
+                plans = dict(src_conn.execute(
+                    """SELECT key,value FROM sync_meta WHERE key GLOB 'scheduled_date:*'
+                       OR key GLOB 'starts_at:*' OR key GLOB 'decision:*'"""
+                ))
         finally:
             src_conn.close()
 
@@ -649,13 +657,30 @@ class InboxStore:
                 else:
                     src_title = "QQ 群通知"
 
+            plan = plans.get(f"scheduled_date:{row_id}", "")
+            if plan:
+                try:
+                    plan = date.fromisoformat(plan).isoformat()
+                except (ValueError, TypeError):
+                    plan = ""
+            start = plans.get(f"starts_at:{row_id}", "")
+            if start:
+                try:
+                    datetime.fromisoformat(start)
+                except (ValueError, TypeError):
+                    start = ""
+            candidate = raw_status != "done" and plans.get(f"decision:{row_id}") == "candidate"
             task, created = self.add_task(
                 title=title,
+                scheduled_date=plan,
+                starts_at=start,
+                decision="candidate" if candidate else "accepted",
                 detail=detail,
                 owner="我",
                 deadline=deadline,
                 priority=prio,
                 source_bundle_id=bundle_id,
+                source=("qq",hashlib.sha256(str(src_path.resolve()).encode()).hexdigest(),"import","task",str(row_id)),
                 source_title=src_title,
                 source_platform=platform,
                 deduplicate=True,
@@ -667,29 +692,16 @@ class InboxStore:
         return imported
 
     def toggle_task(self, task_id: int, done: bool) -> None:
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S") if done else ""
-        status = "done" if done else "todo"
-        with self._connect() as conn:
-            conn.execute(
-                "UPDATE tasks SET status = ?, completed_at = ? WHERE id = ?",
-                (status, now, task_id),
-            )
+        self.service.change(task_id, "complete" if done else "restore")
 
     def update_task_deadline(self, task_id: int, deadline: str) -> None:
-        with self._connect() as conn:
-            conn.execute(
-                "UPDATE tasks SET deadline = ? WHERE id = ?",
-                (deadline.strip(), task_id),
-            )
+        self.service.change(task_id, "edit", {"deadline": deadline})
 
     def delete_task(self, task_id: int) -> None:
-        with self._connect() as conn:
-            conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        self.service.change(task_id, "ignore")
 
     def clear_completed_tasks(self) -> int:
-        with self._connect() as conn:
-            cur = conn.execute("DELETE FROM tasks WHERE status = 'done'")
-            return int(cur.rowcount or 0)
+        return self.service.clear_done()
 
     def get_bundles_since(self, since_ts: str, limit: int = 20) -> list[ParsedBundle]:
         with self._connect() as conn:
@@ -714,6 +726,7 @@ class InboxStore:
         new_tasks_count: int,
         summary: str,
         status: str,
+        health: str = "",
     ) -> SyncLogRecord:
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
@@ -726,6 +739,10 @@ class InboxStore:
                 """,
                 (now, trigger_type, agent_name, bundles_scanned, new_tasks_count, summary, status),
             )
+            if trigger_type in ("hybrid_qq", "hybrid_wecom"):
+                from .reminders import record_health
+                record_health(conn, trigger_type.removeprefix("hybrid_"),
+                              health or ("failed" if status == "error" else ""), now)
             return SyncLogRecord(
                 id=int(cur.lastrowid),
                 synced_at=now,

@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { workbenchMessage } from "./workbench.js";
 import { cors } from "hono/cors";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { getSessions, getContacts, getChatRoomMembers } from "../db/query-contacts.js";
@@ -92,6 +93,9 @@ app.get("/api/status", (c) => {
   return c.json({
     dataDir: path.resolve(dataDir),
     hasData,
+    workbenchVersion: 5,
+    workbenchMinVersion: 4,
+    workbenchCapabilities: { richMedia: true, links: true, voice: true, forwardTree: true },
     dbCount,
     tables,
     wechatPath: config.wechatPath || "not configured",
@@ -169,7 +173,12 @@ app.get("/api/sessions", async (c) => {
   const limit = Number(c.req.query("limit")) || 100;
   const offset = Number(c.req.query("offset")) || 0;
 
-  const sessions = await getSessions(config.dataDir, keyword, limit, offset);
+  const directory = c.req.query("directory_only") === "1";
+  const sessions = await getSessions(config.dataDir, keyword, limit, offset, directory);
+  if (directory) {
+    return c.json(sessions.map(({username, nickname, remark, alias, accountType, isHidden}) =>
+      ({username, nickname, remark, alias, accountType, isHidden})));
+  }
   return c.json(sessions);
 });
 
@@ -238,7 +247,9 @@ app.get("/api/messages", async (c) => {
     return c.json({ error: "talker_id is required" }, 400);
   }
 
+  const workbench = c.req.query("workbench") === "1";
   const messages = await getMessages(config.dataDir, talkerId, {
+    workbench,
     keyword,
     limit,
     offset,
@@ -246,6 +257,10 @@ app.get("/api/messages", async (c) => {
     startTime,
     endTime,
   });
+  if (workbench) {
+    const rich = c.req.query("payload_version") === "2";
+    return c.json(messages.map(m => workbenchMessage(m, rich)));
+  }
   return c.json(messages);
 });
 

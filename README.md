@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/OS-Windows%2010%2F11%20%7C%20macOS%20(Apple%20Silicon)-0078d4?style=flat-square" alt="Windows 10/11 & macOS Apple Silicon" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/Mode-Hybrid%20%7C%20WeChat%20%7C%20QQ%20%7C%20WeCom-2563eb?style=flat-square" alt="3-in-1 Hybrid WeChat QQ WeCom" />
-  <img src="https://img.shields.io/badge/UI-PySide6%20%C2%B7%206%20Skins-8b5cf6?style=flat-square" alt="PySide6 6 Skins" />
+  <img src="https://img.shields.io/badge/UI-PySide6%20%C2%B7%207%20Skins-8b5cf6?style=flat-square" alt="PySide6 7 Skins" />
   <img src="https://img.shields.io/badge/Updater-GitHub%20One--Click-f59e0b?style=flat-square" alt="GitHub Auto Updater" />
 </p>
 
@@ -19,10 +19,14 @@
 
 </div>
 
+> **当前工作区为 4.0.0-dev 开发版。** [北洋工作台 4.0](docs/北洋工作台4.0-实施计划与交接.md#40-使用与验收记录) 已接入正式桌面和浮窗。先看[备份和回退说明](docs/工作台升级与验收.md#正式切换和回退)，再双击「启动_校园学习工作台.bat」或运行 `python run.py --app hybrid --mode both`。下方 v3.1 发行链接对应旧版。
+>
+> 首次使用请进入「来源与规则」，按账号选择需要整理的会话。空名单不采集，历史回看需指定日期。查看[北洋蓝首页](docs/assets/beiyang4_today.png)和[交接材料预览](docs/assets/beiyang4_handoff.png)。工作台只读聊天，打开 Codex 新对话后由本人核对和发送。工作成果验收与实际交付分别记录。
+
 ---
 
 > 👋 **你好，欢迎来到 v3.1 三端融合版！**
-> 无论是大学里的几十个微信课程群、QQ 班群与竞赛通知群，还是实习/职场里天天刷屏的企业微信项目群，重要 DDL 和评审节点总是被「收到」淹没。为了既不把私人和工作聊天上传第三方云端，也不把账号交给高危外挂，这个 **100% 本地开源的 Windows 三端融合待办工作台** 在 **v3.1** 正式打通 **微信 + QQ + 企业微信（WeCom）** 三端只读接入：一仓支持 **三端融合 / 纯微信 / 独立 QQ / 独立企业微信** 四种形态，内置 **6 套同步高定皮肤**（新增「企微靛蓝」）、桌面置顶小浮窗与 **GitHub 一键安全更新**！
+> 无论是大学里的几十个微信课程群、QQ 班群与竞赛通知群，还是实习/职场里天天刷屏的企业微信项目群，重要 DDL 和评审节点总是被「收到」淹没。为了既不把私人和工作聊天上传第三方云端，也不把账号交给高危外挂，这个 **100% 本地开源的 Windows 三端融合待办工作台** 在 **v3.1** 正式打通 **微信 + QQ + 企业微信（WeCom）** 三端只读接入：一仓支持 **三端融合 / 纯微信 / 独立 QQ / 独立企业微信** 四种形态，内置 **7 套同步高定皮肤**（含「天津大学 · 北洋蓝」）、桌面置顶小浮窗与 **GitHub 一键安全更新**！
 >
 > 项目全部 MIT 开源，欢迎点个 **Star** 鼓励，也欢迎进群聊配置、提需求或直接 Fork 自由 DIY！
 
@@ -75,7 +79,8 @@ https://github.com/user-attachments/assets/7730e0b4-52b3-4a2e-9af7-6ffc2c8d52cc
 | 🔒 **全平台本地只读 · 零发消息** | 怕封号、怕聊天泄露、Windows 装 C 编译器太折腾 | **微信 4.x 本地只读解码** + **QQ 零 C 编译器纯 Python SQLCipher 4 / 只读 OneBot 11** + **企微合规只读三路线**，不登第三方协议、零发消息接口 |
 | 🔄 **GitHub 一键安全更新** | 升级要重新下载、担心覆盖 `.env` 和本地待办库 | 桌面启动静默检测新版，支持设置页一键更新、`--check-update` / `--update` 与 **`检查更新并一键更新.bat`**，兼容 Git Clone 与 Release ZIP |
 | 🤖 **多引擎 AI 提炼** | 群聊太长看不完，既想离线免费又想轻薄本高精准 | **本地模型 + 云端 API 一键切换**：本机 **Ollama / LM Studio / vLLM**（30s 自动释显存）或 **DeepSeek / 任意 OpenAI 兼容 API** |
-| 🎨 **6 套同步皮肤 + 三形态** | 界面单调刺眼、切窗口总忘今天还剩什么 | 内置 **黑曜翡翠 / 瓷白晨雾 / 极光赛博 / 暖纸自习 / 企鹅星蓝 / 企微靛蓝** 6 套皮肤，主工作台、置顶小浮窗、边缘悬浮球实时联动，支持 `全部 / 微信 / QQ / 企微` 一键筛选 |
+| 🗂️ **两级分类 + 内置 AI 归类** | 微信任务堆成山，手动整理太累 | 内置 AI 按任务内容和来源消息优先归入已有的一级/二级分类；分类树为空或没有合适分类时，自动生成新分类建议，确认后一键创建并归类；拿不准只进待确认、不硬填；人工改过的分类自动锁定，AI 不再覆盖。桌面悬浮窗也支持分类筛选、分类标签和 AI 待确认处理。置顶任务始终显示在所有列表最前 |
+| 🎨 **7 套同步皮肤 + 三形态** | 界面单调刺眼、切窗口总忘今天还剩什么 | 内置 **北洋蓝 / 黑曜翡翠 / 瓷白晨雾 / 极光赛博 / 暖纸自习 / 企鹅星蓝 / 企微靛蓝** 7 套皮肤，主工作台、置顶小浮窗、边缘悬浮球实时联动，支持 `全部 / 微信 / QQ / 企微` 一键筛选 |
 | ⏰ **智能预警 + 自由 DIY** | 截止当天才看到来不及、想按个人习惯二次开发 | 自动提前 **7 天（竞赛/项目/报告）** / **3 天（考试/评审/报名）**置顶；自带 **14 个原生微信 MCP 工具**与隔离端口 `5201` **手机端 HTTPS PWA 同步** |
 
 ---
@@ -119,14 +124,19 @@ https://github.com/user-attachments/assets/7730e0b4-52b3-4a2e-9af7-6ffc2c8d52cc
 
 ---
 
-## 🎨 6 套同步皮肤与桌面三形态
+## 🎨 7 套同步皮肤与桌面三形态
+
+在左下角的「界面风格」选择 **天津大学 · 北洋蓝**，[浮窗](docs/assets/tju_widget.png)和悬浮球随主窗口一起换肤。已有用户的主题选择会保留。
+
+点击「本地 Web 工作台」打开[工作台首页](docs/assets/beiyang4_today.png)。[早期桌面截图](docs/assets/tju_desktop.png)和[网页任务日历](docs/assets/tju_web.png)可用于对照。蓝点表示计划或开始，红点表示截止。选中日期可查看当天的安排，再点任务打开详情。手机端可在[浅色](docs/assets/tju_phone.png)和[深色](docs/assets/tju_phone_dark.png)之间切换。截图使用演示数据，主题素材[随项目存放](bridge/tju/README.md)。
 
 <div align="center">
-  <img src="docs/assets/v3_hybrid_preview.png" alt="WeChat + QQ + WeCom Agent Bridge v3.1 三端融合待办工作台预览" width="900" />
+  <img src="docs/assets/beiyang4_desktop.png" alt="北洋工作台 4.0 · 天津大学北洋蓝桌面首页" width="900" />
 </div>
 
 | 主题皮肤 | 视觉风格 | 推荐场景 |
 | :--- | :--- | :--- |
+| **天津大学 · 北洋蓝** | 北洋蓝页眉、校园屋脊、白底任务卡和金色细线 | 微信及三端融合模式的初始主题 |
 | **黑曜翡翠（Obsidian Jade）** | 深邃墨黑 + 翡翠高光 | 夜间自习、深色桌面极客风 |
 | **瓷白晨雾（Porcelain Mist）** | 通透晨白 + 清爽薄荷绿 | 白天学习办公、高对比度清晰护眼 |
 | **极光赛博（Aurora Cyber）** | 午夜蓝紫 + 极光霓虹青 | 双屏沉浸、赛博氛围桌面 |
@@ -148,7 +158,7 @@ https://github.com/user-attachments/assets/7730e0b4-52b3-4a2e-9af7-6ffc2c8d52cc
 | :--- | :--- | :--- | :--- |
 | **本地部署 · Ollama** | `qwen2.5:7b` / `qwen3:8b` | 100% 本机离线（`127.0.0.1`） | 完全免费、零联网，跑完 30s 自动卸载显存 |
 | **本地部署 · LM Studio / vLLM** | 任意 GGUF / OpenAI 兼容模型 | 本机或局域网内网 | 已有本地推理服务或 GPU 主机 |
-| **DeepSeek 官方 API** | `deepseek-chat` / `deepseek-reasoner` | 仅发送去噪后的增量摘要 | 轻薄本无独显、追求极高提炼精度（自动剥离 `<think>`） |
+| **DeepSeek 官方 API** | 从官方 `/models` 获取后选择（当前为 `deepseek-flash` / `deepseek-v4-pro`） | 仅发送去噪后的增量摘要 | 轻薄本无独显、追求极高提炼精度（自动剥离 `<think>`） |
 | **自定义 OpenAI 兼容 API** | 通义千问 / 硅基流动 / Kimi 等 | 仅发送去噪后的增量摘要 | 自由接入你手头的任意兼容 API 服务商 |
 
 ---
@@ -170,7 +180,7 @@ flowchart LR
     DEC --> WEB["本地统计 Web 面板<br/>http://127.0.0.1:5200"]
 
     HYBRID -->|去重 · 平台徽章 · 提前预警| DB[("统一本地 SQLite 待办库<br/>~/.wechat-agent-bridge/inbox.db")]
-    DB <--> UI["PySide6 桌面端 / 置顶浮窗 / 悬浮球<br/>Hybrid · WeChat · QQ · WeCom · 6 套皮肤"]
+    DB <--> UI["PySide6 桌面端 / 置顶浮窗 / 悬浮球<br/>Hybrid · WeChat · QQ · WeCom · 7 套皮肤"]
     UPD["GitHub 自动检测与安全更新<br/>bridge/updater.py"] <--> UI
     DB -.->|隔离端口 5201<br/>仅暴露待办表| MOBILE["可选：手机端 HTTPS PWA 同步"]
 ```
@@ -241,7 +251,7 @@ pip install -r requirements.txt
 python3 run.py --app hybrid --mode both
 ```
 
-- **macOS 当前开箱即用**：完整 PySide6 桌面待办工作台、6 套高定皮肤、置顶小浮窗与边缘悬浮球、**微信 / QQ / 企微一键粘贴 & 访达导入聊天记录文件（`.txt/.json/.csv/.md`）AI/规则提纯**、本地 Ollama（自动识别 Homebrew `/opt/homebrew/bin/ollama`）或 DeepSeek/OpenAI API、企业微信官方加密回调网关与 `wecom_drop` 拖拽、QQ 只读 OneBot 11、GitHub 一键安全更新。
+- **macOS 当前开箱即用**：完整 PySide6 桌面待办工作台、7 套高定皮肤、置顶小浮窗与边缘悬浮球、**微信 / QQ / 企微一键粘贴 & 访达导入聊天记录文件（`.txt/.json/.csv/.md`）AI/规则提纯**、本地 Ollama（自动识别 Homebrew `/opt/homebrew/bin/ollama`）或 DeepSeek/OpenAI API、企业微信官方加密回调网关与 `wecom_drop` 拖拽、QQ 只读 OneBot 11、GitHub 一键安全更新。
 - **暂仅限 Windows 的平台特性**：PC 微信 4.x 本地 SQLCipher 密钥直读（`wechat-cli`）与 Windows 右键 `SendTo` / ShareTarget 分享扩展。
 
 ---
@@ -252,7 +262,7 @@ python3 run.py --app hybrid --mode both
 
 | 模块文件 | 职责 | 你可以怎么 DIY |
 | :--- | :--- | :--- |
-| `bridge/desktop_todo_app.py` | 三端融合主工作台、置顶浮窗、悬浮球与 6 套主题 | 调色板新增第 7 套专属皮肤、扩展快捷卡片 |
+| `bridge/desktop_todo_app.py` | 三端融合主工作台、置顶浮窗、悬浮球与 7 套主题 | 扩展专属皮肤、扩展快捷卡片 |
 | `bridge/hybrid_worker.py` | 微信 + QQ + 企业微信三源调度与去重合并 | 继续接入飞书 / 钉钉 / 邮箱作为第 4 个消息源 |
 | `wecom_todo/` | 企微 `WXBizMsgCrypt` 回调网关、本地只读、`wecom_drop` 与粘贴提纯 | 自定义企业通知路由规则或接入 n8n 工作流 |
 | `qq_todo/` | 纯 Python SQLCipher 4 解密、QQNT 解析与只读 OneBot 11 | 扩展图片/文件通知识别或自定义群过滤白名单 |
@@ -286,7 +296,7 @@ python3 run.py --app hybrid --mode both
 <details>
 <summary><b>Q4：电脑没有独显，或者不想折腾本地模型怎么办？</b></summary>
 
-打开软件的「同步与 AI」设置页，将后端切到 **DeepSeek 官方 API**（或通义千问 / 硅基流动等任意 OpenAI 兼容 API），填入 Key 点「测试连接」即可秒出结果；希望 100% 离线零费用时，安装本机 Ollama 拉取 `qwen2.5:7b` 即可。
+打开软件的「同步与 AI」设置页，将后端切到 **DeepSeek 官方 API**（或通义千问 / 硅基流动等任意 OpenAI 兼容 API），填入 Key 后先点「获取模型」并从返回列表中选择模型，再点「测试连接」即可；模型名称不能手动填写。DeepSeek 官方接口地址为 `https://api.deepseek.com`。希望 100% 离线零费用时，安装本机 Ollama 拉取模型即可。
 </details>
 
 ---

@@ -2,7 +2,7 @@
 
 Prevents high-value competitions, camps, registrations, exams, and submissions from
 hiding in future date buckets until deadline day:
-- Parses real deadlines from `due_text` / `deadline` / `title` / `detail`
+- Parses real deadlines from explicit due_text or deadline fields
   (YYYY-MM-DD HH:MM, YYYY-MM-DD, MM-DD, M月D日(HH:MM), ranges like 12-02~03, relative dates).
 - Computes category-based lead days:
   * 7 days: competitions, submissions, winter/summer/founder camps, applications, reports, PPT/Presentation, theses.
@@ -15,7 +15,7 @@ hiding in future date buckets until deadline day:
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable
 
@@ -95,6 +95,9 @@ LEAD_3_KEYWORDS: tuple[str, ...] = (
     "笔试",
 )
 
+_SEVEN_DAYS = re.compile("|".join(map(re.escape, LEAD_7_KEYWORDS)))
+_THREE_DAYS = re.compile("|".join(map(re.escape, LEAD_3_KEYWORDS)))
+
 # Suffixes marking a date as a publish/announcement/opening date rather than a deadline
 _NON_DEADLINE_AFTER_RE = re.compile(
     r"^\s*(?:刚)?(?:发布|推送|上传|刚发|通知|反馈|转账|激活|已交|刚上传|开放|开启|启动|开赛|发来|公示|预告|已咨询)",
@@ -121,7 +124,7 @@ class LeadTimeInfo:
     effective_action_date: str
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return {key: getattr(self, key) for key in self.__dataclass_fields__}
 
 
 def _parse_cn_number(token: str) -> int | None:
@@ -369,6 +372,9 @@ def _extract_date_from_text(
     return None, ""
 
 
+_ISO_DEADLINE = re.compile(r"20[0-9]{2}-[0-9]{2}-[0-9]{2}(?:[ T][0-9]{2}:[0-9]{2})?")
+
+
 def parse_deadline_datetime(
     due_text: str = "",
     title: str = "",
@@ -385,6 +391,17 @@ def parse_deadline_datetime(
     - For explicit HH:MM deadlines: `time_str == "HH:MM"`, `deadline_dt` is start time,
       and `expiry_dt` is end time (same as `deadline_dt` unless an HH:MM-HH:MM range was given).
     """
+    # TaskService stores normalized dates. Keep the text parser for ranges, invalid
+    # dates, 24:00 and titles that can supply a missing time.
+    if isinstance(due_text, str) and not title and _ISO_DEADLINE.fullmatch(due_text):
+        try:
+            when = datetime.fromisoformat(due_text)
+        except ValueError:
+            pass
+        else:
+            if len(due_text) == 10:
+                when = when.replace(hour=23, minute=59, second=59)
+            return when.date(), when, when, due_text[11:]
     cur_now = now or datetime.now()
     today = cur_now.date()
     created_date = _parse_created_date(created_at) or today
@@ -446,17 +463,15 @@ def classify_lead_days(
     if not has_deadline:
         return 0, "none"
 
-    sk = str(source_key or "").strip().lower()
-    st = str(source_title or "").strip().lower()
     title_l = str(title or "").strip().lower()
     primary_blob = f"{title_l} {str(due_text or '').strip().lower()}"
 
     # 1. Competition / submission / camp / application / report / PPT / thesis -> 7 days
-    if any(kw in primary_blob for kw in LEAD_7_KEYWORDS):
+    if _SEVEN_DAYS.search(primary_blob):
         return 7, "competition"
 
     # 2. Registration / interview / exam / ticketing / renewal / print / form / payment -> 3 days
-    if any(kw in primary_blob for kw in LEAD_3_KEYWORDS):
+    if _THREE_DAYS.search(primary_blob):
         return 3, "registration"
 
     # 3. Any other dated task -> at least 1 day
@@ -465,30 +480,14 @@ def classify_lead_days(
 
 def _extract_task_fields(task: TaskItem | dict[str, Any]) -> dict[str, Any]:
     if isinstance(task, dict):
-        due_text = str(task.get("due_text") or task.get("deadline") or "").strip()
-        source_key = str(task.get("source_key") or task.get("source_bundle_id") or "").strip()
-        return {
-            "id": int(task.get("id") or 0),
-            "title": str(task.get("title") or "").strip(),
-            "detail": str(task.get("detail") or "").strip(),
-            "due_text": due_text,
-            "priority": str(task.get("priority") or "normal").strip(),
-            "status": str(task.get("status") or "todo").strip(),
-            "source_key": source_key,
-            "source_title": str(task.get("source_title") or "").strip(),
-            "created_at": str(task.get("created_at") or "").strip(),
-        }
-    return {
-        "id": int(task.id),
-        "title": str(task.title or "").strip(),
-        "detail": str(task.detail or "").strip(),
-        "due_text": str(task.deadline or "").strip(),
-        "priority": str(task.priority or "normal").strip(),
-        "status": str(task.status or "todo").strip(),
-        "source_key": str(task.source_bundle_id or "").strip(),
-        "source_title": str(task.source_title or "").strip(),
-        "created_at": str(task.created_at or "").strip(),
-    }
+        return dict(id=int(task.get("id") or 0), title=str(task.get("title") or "").strip(),
+                    due_text=str(task.get("due_text") or task.get("deadline") or "").strip(),
+                    priority=str(task.get("priority") or "normal").strip(),
+                    finished=str(task.get("status") or "todo").strip() == "done" and task.get("delivery_status") != "pending",
+                    created_at=str(task.get("created_at") or "").strip())
+    return dict(id=int(task.id), title=str(task.title or "").strip(), due_text=str(task.deadline or "").strip(),
+                priority=str(task.priority or "normal").strip(), finished=task.finished,
+                created_at=str(task.created_at or "").strip())
 
 
 def evaluate_task_lead_time(
@@ -497,19 +496,36 @@ def evaluate_task_lead_time(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Compute structured lead-time advance-alert metadata for a task."""
-    cur_now = now or datetime.now()
-    today = cur_now.date()
-    f = _extract_task_fields(task)
+    return _evaluate(task, _extract_task_fields(task), now)
 
-    due_d, dl_dt, exp_dt, time_str = parse_deadline_datetime(
-        due_text=f["due_text"],
-        title=f["title"],
-        detail=f["detail"],
+
+def _evaluate(task, f, now):
+    if isinstance(task, dict):
+        timezone, precision = task.get("timezone"), task.get("due_precision")
+    else:
+        timezone, precision = getattr(task, "timezone", ""), getattr(task, "due_precision", "")
+    if now is None and timezone == "Asia/Shanghai":
+        from .campus.model import clock
+        now = clock()
+    cur_now = now or datetime.now()
+    parsed = parse_deadline_datetime(
+        due_text=f["due_text"] if precision != "review" else "",
         now=cur_now,
         created_at=f["created_at"],
-        range_mode="start",
     )
+    lead = classify_lead_days(title=f["title"], due_text=f["due_text"], has_deadline=parsed[0] is not None)
+    return build_lead_time(parsed, lead, f["finished"], cur_now)
 
+
+def build_lead_time(
+    parsed: tuple[date | None, datetime | None, datetime | None, str],
+    lead: tuple[int, str],
+    is_done: bool,
+    cur_now: datetime,
+) -> dict[str, Any]:
+    """Evaluate an already parsed deadline using the caller's reminder policy."""
+    due_d, dl_dt, exp_dt, time_str = parsed
+    today = cur_now.date()
     if due_d is None or dl_dt is None or exp_dt is None:
         return LeadTimeInfo(
             has_deadline=False,
@@ -528,20 +544,11 @@ def evaluate_task_lead_time(
             effective_action_date="",
         ).to_dict()
 
-    lead_days, lead_cat = classify_lead_days(
-        title=f["title"],
-        detail=f["detail"],
-        due_text=f["due_text"],
-        source_key=f["source_key"],
-        source_title=f["source_title"],
-        has_deadline=True,
-    )
-
+    lead_days, lead_cat = lead
     early_start = due_d - timedelta(days=lead_days)
     days_left = (due_d - today).days
     hours_left = round((exp_dt - cur_now).total_seconds() / 3600.0, 1)
     is_expired = cur_now > exp_dt
-    is_done = f["status"] == "done"
     is_in_advance_window = (not is_done) and (not is_expired) and (today >= early_start)
 
     deadline_date = due_d.isoformat()
@@ -553,8 +560,11 @@ def evaluate_task_lead_time(
     elif is_expired:
         advance_badge = "⛔ 已截止"
     elif days_left == 0:
-        if hours_left >= 1.0:
-            advance_badge = f"🚨 今天截止 · 剩 {int(round(hours_left))} 小时"
+        if not time_str:
+            advance_badge = "今天截止"
+        elif hours_left >= 1.0:
+            remaining=max(0,int((exp_dt-cur_now).total_seconds()//60))
+            advance_badge = f"🚨 今天截止 · 剩 {remaining//60} 小时 {remaining%60} 分钟"
         elif hours_left > 0:
             mins = max(1, int(round(hours_left * 60)))
             advance_badge = f"🚨 今天截止 · 剩 {mins} 分钟"
@@ -593,22 +603,21 @@ def task_lead_sort_key(
 ) -> tuple[Any, ...]:
     """Sort key promoting advance-window tasks right to the top of active to-dos.
 
-    Ordering for open (`status != 'done'`) tasks:
+    Ordering for open tasks (including pending deliveries):
       0. Due today (not expired) -- earliest clock time first
       1. In advance window (early_start_date <= today < deadline_date) -- soonest deadline first
       2. Future dated tasks outside advance window -- earliest deadline first
       3. Undated tasks -- urgent/high priority first
       4. Expired open tasks -- most recently expired first (marked ⛔ 已截止)
-    Completed (`status == 'done'`) tasks always follow at bucket 5.
+    Finished tasks always follow at bucket 5.
     """
-    cur_now = now or datetime.now()
     f = _extract_task_fields(task)
-    lt = lead_time if lead_time is not None else evaluate_task_lead_time(task, now=cur_now)
+    lt = lead_time if lead_time is not None else _evaluate(task, f, now)
 
     prio_rank = {"high": 0, "normal": 1, "low": 2}.get(f["priority"], 1)
     tid = f["id"]
 
-    if f["status"] == "done":
+    if f["finished"]:
         return (5, "9999-99-99", 9999, prio_rank, -tid)
 
     if lt["has_deadline"]:
@@ -641,8 +650,7 @@ def sort_tasks_with_lead_time(
     *,
     now: datetime | None = None,
 ) -> list[TaskItem]:
-    cur_now = now or datetime.now()
-    return sorted(tasks, key=lambda t: task_lead_sort_key(t, now=cur_now))
+    return sorted(tasks, key=lambda t: task_lead_sort_key(t, now=now))
 
 
 def build_advance_alerts(
@@ -651,7 +659,7 @@ def build_advance_alerts(
     """Extract & sort all open tasks currently inside their advance-alert window."""
     alerts: list[dict[str, Any]] = []
     for t in enriched_tasks:
-        if str(t.get("status") or "todo") == "done":
+        if t.get("status") == "done" and t.get("delivery_status") != "pending":
             continue
         lt = t.get("lead_time") or {}
         if not lt.get("is_in_advance_window"):

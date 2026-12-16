@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-import json
+from bridge.json_files import read_object, write_json
 import os
 from pathlib import Path
 from typing import Any
@@ -95,32 +95,16 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 
 
 def load_config(path: Path | None = None) -> dict[str, Any]:
-    """Load config merged with defaults; gracefully falls back on missing/corrupt JSON."""
+    """Only a missing file may use defaults. Damaged scope settings require recovery."""
     cfg_path = Path(path) if path is not None else get_config_path()
-    defaults = default_config()
-    if not cfg_path.is_file():
-        return defaults
-    try:
-        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
-        if isinstance(raw, dict):
-            return _deep_merge(defaults, raw)
-    except Exception:
-        pass
-    return defaults
+    return _deep_merge(default_config(), read_object(cfg_path))
 
 
 def save_config(cfg: dict[str, Any], path: Path | None = None) -> Path:
     """Atomically merge with defaults and persist configuration JSON."""
     cfg_path = Path(path) if path is not None else get_config_path()
-    cfg_path.parent.mkdir(parents=True, exist_ok=True)
     merged = _deep_merge(default_config(), cfg if isinstance(cfg, dict) else {})
-    tmp_path = cfg_path.with_name(f"{cfg_path.name}.{os.getpid()}.tmp")
-    tmp_path.write_text(
-        json.dumps(merged, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    os.replace(tmp_path, cfg_path)
-    return cfg_path
+    return write_json(cfg_path, merged, settings=True)
 
 
 def _is_plaintext_sqlite(file_path: Path) -> bool:

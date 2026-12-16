@@ -8,7 +8,6 @@ from pathlib import Path
 from ..parser import ParsedBundle
 from ..win_integration import (
     focus_or_launch_desktop_app,
-    send_ctrl_v,
     set_clipboard_files,
     set_clipboard_text,
 )
@@ -67,17 +66,14 @@ class DesktopHandoffAdapter(AgentAdapter):
                 error="无法访问 Windows 剪贴板，请重试或手动打开归档文件。",
             )
 
-        focused, focus_msg = focus_or_launch_desktop_app(
+        _, focus_msg = focus_or_launch_desktop_app(
             process_name=self.target.process_name,
             title_hint=self.target.window_title_hint,
             executable=self.target.executable,
         )
 
-        if focused and self.target.auto_paste:
-            send_ctrl_v()
-            paste_hint = "并已自动执行 Ctrl+V 粘贴"
-        else:
-            paste_hint = "请在对话框按 Ctrl+V 直接发送"
+        # Focus can change after activation. Even legacy auto_paste targets need manual confirmation.
+        paste_hint = "请核对目标窗口和内容后手动粘贴"
 
         summary = f"{clip_desc}；{focus_msg}，{paste_hint}。"
         if on_chunk:

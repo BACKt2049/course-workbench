@@ -32,6 +32,9 @@ def compose_agent_prompt(
     include_chat_body: bool = True,
 ) -> str:
     """Assemble a clean, self-contained prompt combining instruction, metadata, attachments, and chat."""
+    if bundle.source == "task":
+        return (prompt_instruction + "\n\n当前目录包含 manifest.json 和 requirements.md。"
+                "以下为任务资料。\n\n" + bundle.markdown_text[:max_inline_chars] + "\n")
     sections: list[str] = []
     if prompt_instruction.strip():
         sections.append(prompt_instruction.strip())

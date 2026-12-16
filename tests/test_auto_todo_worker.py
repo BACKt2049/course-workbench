@@ -236,7 +236,7 @@ class AutoTodoWorkerTests(unittest.TestCase):
 
             def fake_completion_checker(digest: str, rel: list[dict]) -> list[dict]:
                 return [
-                    {"id": t_peer.id, "reason": "对方未找到充电头且已回复算了不用赔付"},
+                    {"id": t_peer.id, "action": "cancel", "reason": "对方未找到充电头且已回复算了不用赔付"},
                     {"id": 999999, "reason": "幻觉ID应被忽略"},
                 ]
 
@@ -254,11 +254,11 @@ class AutoTodoWorkerTests(unittest.TestCase):
                 )
 
             self.assertTrue(res["ok"])
-            self.assertEqual(res["completed_count"], 1)
-            self.assertEqual(res["completed_tasks"][0]["id"], t_peer.id)
-            by_id = {t.id: t for t in store.list_tasks(include_done=True)}
-            self.assertEqual(by_id[t_peer.id].status, "done")
-            self.assertIn("[自动画勾", by_id[t_peer.id].detail)
+            self.assertEqual(res["completed_count"], 0)
+            self.assertEqual(res["status_changes"][0]["id"], t_peer.id)
+            by_id = {t.id: t for t in store.list_tasks(include_done=True, include_archived=True)}
+            self.assertEqual(by_id[t_peer.id].status, "cancelled")
+            self.assertEqual(by_id[t_peer.id].detail, t_peer.detail)
             self.assertEqual(by_id[t_other.id].status, "todo")
 
     def test_hourly_ollama_defaults_and_custom_env_propagation(self) -> None:
@@ -267,7 +267,7 @@ class AutoTodoWorkerTests(unittest.TestCase):
             cfg_path = tmp_dir / "auto_worker.json"
             cfg = load_or_create_worker_config(cfg_path)
             self.assertTrue(cfg["enabled"])
-            self.assertEqual(cfg["backend"], "ollama")
+            self.assertEqual(cfg["backend"], "rules")
             self.assertEqual(cfg["model"], DEFAULT_OLLAMA_MODEL)
             self.assertEqual(cfg["interval_minutes"], 60)
             self.assertEqual(cfg["quiet_hours_start"], 23)
@@ -422,7 +422,7 @@ class AutoTodoWorkerTests(unittest.TestCase):
                                 "t": "11-29 19:00",
                                 "sender": "社团",
                                 "is_self": False,
-                                "text": "周二17:00举办秋季读书分享会，欢迎报名参加",
+                                "text": "找小张取回竞赛小车。周二17:00举办秋季读书分享会，欢迎报名参加",
                             }
                         ],
                     }
@@ -431,7 +431,7 @@ class AutoTodoWorkerTests(unittest.TestCase):
 
             def fake_extractor(digest: str, existing: list[str]) -> list[dict]:
                 return [
-                    {"title": "找小张取回竞赛小车", "detail": "试图重开已完成项", "deadline": "", "priority": "high"},
+                    {"title": "找小张取回竞赛小车", "detail": "另一个群的新一期任务", "deadline": "", "priority": "high"},
                     {
                         "title": "[活动通知/可选] 秋季读书分享会报名",
                         "detail": "校园活动通知",
@@ -467,7 +467,9 @@ class AutoTodoWorkerTests(unittest.TestCase):
             self.assertTrue(res["ok"])
             self.assertFalse(res["draft_reply_enabled"])
             self.assertEqual(res["drafts_created"], 0)
-            self.assertEqual(res["added_count"], 1)
+            self.assertEqual(res["added_count"], 2)
+            self.assertEqual(store.service.get(done_task.id).status, "done")
+            self.assertEqual(len([t for t in store.list_tasks(False) if t.title == done_task.title]), 1)
             by_title = {t.title: t for t in store.list_tasks(include_done=True)}
             self.assertEqual(by_title["找小张取回竞赛小车"].status, "done")
             self.assertEqual(by_title["[活动通知/可选] 秋季读书分享会报名"].priority, "low")

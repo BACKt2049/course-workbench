@@ -29,7 +29,7 @@
 | :--- | :--- | :--- |
 | **操作系统** | Windows 10 / 11（64 位）或 macOS 12+（Apple Silicon / Intel） | Windows 支持全特性；macOS 支持完整桌面工作台、6 套皮肤、置顶浮窗、微信/QQ/企微手动粘贴与文件导入、Ollama/云端 AI、企微回调网关与 `wecom_drop` |
 | **Python** | **3.10 或更高版本** | 前往 [python.org/downloads](https://www.python.org/downloads/windows/) 安装，**安装界面第一页务必勾选 `Add python.exe to PATH`** |
-| **Node.js**（仅微信模式需要） | **18 或更高版本** | 仅启用「微信 4.x 本地只读解码」时需要；如果只用 **QQ** 或 **企业微信**，可以不装 Node.js |
+| **Node.js**（仅微信服务模式需要） | **18 或更高版本** | 仅启用「微信 4.x 本地只读解码」时需要；如果只用 **QQ** 或 **企业微信**，可以不装 Node.js |
 | **Git**（推荐） | 任意新版 | 用于 `git clone` 与 Git 通道一键更新；不装 Git 也可直接下载 GitHub Release ZIP |
 
 安装完 Python 后，按 `Win + X` 打开 **终端（PowerShell）**，输入下面命令确认环境正常：
@@ -127,7 +127,7 @@ python run.py --detect
 
 适合没有独显、希望秒级出结果的轻薄本或办公电脑。日常只发送本地去噪过滤后的少量新消息摘要，费用极低。
 
-- **方法 1（推荐 · 软件界面配置）**：打开桌面端 → 切到 **「同步与 AI」** 标签 → 后端选择 **DeepSeek 官方 API**（或 **自定义 OpenAI 兼容 API**）→ 粘贴 API Key → 点击 **「测试连接」** → 显示绿色延迟即生效。
+- **方法 1（推荐 · 软件界面配置）**：打开桌面端 → 切到 **「同步与 AI」** 标签 → 后端选择 **DeepSeek 官方 API**（或 **自定义 OpenAI 兼容 API**）→ 粘贴 API Key → 点击 **「获取模型」**，从服务商实际返回的列表中选择模型 → 点击 **「测试连接」** → 显示绿色延迟后保存启用。模型名称不能手动填写；DeepSeek 官方 Base URL 为 `https://api.deepseek.com`（官方文档不使用 `/v1`）。
 - **方法 2（手动编辑 `~/.wechat-agent-bridge/auto_worker.json`）**：
 
 **DeepSeek 官方 API 示例**：
@@ -136,8 +136,8 @@ python run.py --detect
 {
   "enabled": true,
   "backend": "deepseek",
-  "deepseek_url": "https://api.deepseek.com/v1",
-  "deepseek_model": "deepseek-chat",
+  "deepseek_url": "https://api.deepseek.com",
+  "deepseek_model": "deepseek-flash",
   "deepseek_api_key": "你的_DeepSeek_API_Key",
   "interval_minutes": 30,
   "quiet_hours_start": 23,
@@ -169,22 +169,25 @@ python run.py --detect
 
 ### 3.1 微信（WeChat 4.x）手动接入
 
-1. **前置条件**：
-   - Windows 本机已安装并登录过 **PC 微信 4.x**（数据目录通常在 `C:\Users\<你的用户名>\Documents\xwechat_files\`）。
-   - 已安装 Node.js 18+。
-2. **编译内置只读解码服务（首次运行执行一次）**：
-   ```powershell
-   cd third_party\wechat-cli
-   npm install
-   npm run build
-   cd ..\..
-   ```
-3. **确认本地只读解码通道就绪**：
-   - 运行 `python run.py --detect`，确认 `WeChat DB dir` 与 `wechat-cli bundled: built=True` 正常识别。
-   - 如需预览本地只读统计面板，可双击 **`启动_微信统计Web面板.bat`**，浏览器访问 `http://127.0.0.1:5200`（仅监听本机回环地址）。
-4. **启动微信待办工作台与置顶浮窗**：
-   - 单独用微信：`python run.py --app wechat --mode both`
-   - 或直接双击 **`启动_桌面待办软件与浮窗.bat`**（默认启动融合工作台与小浮窗）。
+Windows 安装包内置只读查询组件与只读解密组件（不包含完整 wechat-cli HTTP 服务）。默认不读取微信进程内存；只有主动选择「自动读取并解密 · 随包微信只读组件（推荐）」时，才会只读扫描微信进程内存取得数据库密钥，并在工作台私有缓存生成只读解密副本，不注入、不 Hook、不写回原库。已解密的明文 SQLite 快照模式收在配置向导的高级模式中。
+
+**方式 A　内置微信导出导入（零配置，推荐安装包用户）**
+
+在本机工作台打开「设置与来源 → 来源与规则」，点击「导入微信导出记录」。选择已获授权的 ZIP、TXT 或 Markdown（.md）文件，单次上传最多 16 MB。可选身份，点击「导入并查看」打开任务。批量导入时展开路径选项，选择「递归扫描导出目录」。重复内容会跳过，导入不会开启自动采集。
+
+**方式 B　连接本机只读 wechat-cli 服务**
+
+准备已获授权、可读取的已解密数据库副本。另行安装 Node.js，配置并启动仅监听本机回环地址的 `wechat-cli` 服务。需要工作台定位服务时，将 `WECHAT_CLI_DIR` 指向包含 `dist/index.js` 的目录并重启。打开「来源与规则 → 微信」，根据连接提示检查服务和账号，再勾选会话并保存采集范围。默认不采集，空名单读取零条，切换账号后需重新确认。
+
+源码用户可在项目根目录构建服务并检查组件。自检仅报告本机组件和服务状态，不验证消息权限。
+
+```powershell
+cd third_party\wechat-cli
+npm ci
+npm run build
+cd ..\..
+python run.py --detect
+```
 
 ---
 
@@ -346,6 +349,7 @@ curl.exe -X POST "http://127.0.0.1:18796/wecom/webhook" `
 6. **内置 GitHub 一键安全更新**：
    - 软件启动会自动静默检查是否有新版本。
    - 随时双击 **`检查更新并一键更新.bat`**（或执行 `python run.py --update`），同时兼容 Git Clone 与 Release ZIP 安装，更新前自动备份并严格保护 `.env`、`*.db` 本地数据库与 `~/.wechat-agent-bridge/` 个人配置。
+7. **两级分类、内置 AI 归类与置顶**：在「设置与来源 → 分类管理」创建一级/二级分类。同步产生的新任务会由当前激活的 AI 模型自动尝试归类：优先归入已有的二级分类，高置信度直接写入；分类树为空或没有合适分类时，AI 会根据任务内容和来源消息生成「一级 / 二级」新分类建议，采用时自动创建分类并归入该任务；拿不准或新分类建议进入「AI 待确认」，不会硬填；你可以打开任意任务手动改一级/二级分类或采用建议，人工确认后该任务分类即锁定，AI 后续不会覆盖。桌面悬浮窗和主窗口都提供分类筛选、分类标签、分类管理与 AI 待确认列表。AI 分类会发送任务标题、简要要求、来源会话名、分类名称及最多 8 条来源消息摘要（每条截断）给当前模型；如果使用云端模型，这些内容会发送给该服务商，不会发送完整聊天库。分类不改变身份、来源或工作区。任务详情和列表上的置顶按钮可把重要事项固定在各列表最前。
 
 ---
 
@@ -357,7 +361,7 @@ curl.exe -X POST "http://127.0.0.1:18796/wecom/webhook" `
 | 双击 `.bat` 窗口一闪而退 | 未安装依赖、Python 不在 `PATH`，或使用了其他名称的虚拟环境 | 打开 PowerShell 手动运行 `.\.venv\Scripts\python.exe run.py --app hybrid --mode both`（或 `python run.py ...`）查看报错；`.bat` 默认优先使用 `.venv`，其余自定义虚拟环境请先激活再运行 |
 | 提示端口被占用（`5200` / `5201` / `18796`） | 已有旧实例或其他程序占用了该端口 | 执行 `netstat -ano \| findstr 18796` 查占用进程，或通过 `--wecom-port 18798` 更换端口 |
 | Ollama 提示「连接被拒绝（11434）」或模型不存在 | Ollama 桌面服务未启动，或未拉取配置的模型 | 先启动 Ollama 应用，再执行 `ollama pull qwen2.5:7b`；在「同步与 AI」页点「测试连接」确认 |
-| DeepSeek / 云端 API 提示 `401` 或超时 | API Key 填错、余额不足或系统代理异常 | 检查 Key 是否含多余空格；在设置页确认 Base URL 末尾为 `/v1`；点击「测试连接」看精确诊断 |
+| DeepSeek / 云端 API 提示 `401` 或超时 | API Key 填错、余额不足或系统代理异常 | 检查 Key 是否含多余空格；DeepSeek 官方 Base URL 应为 `https://api.deepseek.com`；点击「获取模型」选择模型后再「测试连接」查看精确诊断 |
 | 企业微信后台保存回调 URL 提示 `echostr` 校验失败 | 1. 网关未启动或内网穿透地址填错<br>2. `Token` / `EncodingAESKey` / `CorpID` 与后台不一致<br>3. URL 漏写了 `/wecom/callback` 路径 | 1. 先浏览器访问 `https://<域名>/health` 确认公网能通<br>2. 逐字核对 `wecom_config.json` 与企微后台三项参数<br>3. 确认企微后台填写的是完整路径 `https://<域名>/wecom/callback` |
 | 找不到微信 `xwechat_files` 或 QQ `nt_msg.db` | 客户端更改过默认文件保存盘符（如放到了 `D:\` 或 `E:\`） | 打开微信/QQ「设置 → 文件管理」查看实际存储路径，在软件设置页或配置文件中手动填入该目录 |
 | 换新电脑如何迁移历史待办与配置？ | 待办与配置统一保存在用户目录下 | 将旧电脑的 `C:\Users\<旧用户名>\.wechat-agent-bridge\`（统一待办库与 AI/融合配置）、`.wechat_agent_bridge\`（企微配置/收件箱/导出目录）以及独立 QQ 模式的 `.qq-todo-studio\` 复制到新电脑对应用户目录即可无缝恢复 |

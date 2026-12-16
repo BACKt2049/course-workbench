@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 import tempfile
 import threading
@@ -13,8 +12,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-if str(PROJECT_ROOT) not in sys.path:
+if str(PROJECT_ROOT := Path(__file__).resolve().parents[1]) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from bridge.agents import create_adapter
@@ -23,7 +21,7 @@ from bridge.config import BridgeConfig, TargetConfig
 from bridge.ipc import LocalIPCServer, send_ipc_request
 from bridge.parser import build_bundle, merge_bundles, parse_wechat_chat_text, strip_html
 from bridge.storage import InboxStore
-from bridge.sync_engine import extract_tasks_by_rules, run_progress_sync
+from bridge.sync_engine import run_progress_sync
 from bridge.wechat_db_client import (
     WeChatCLIService,
     WeChatDBClient,
@@ -31,7 +29,6 @@ from bridge.wechat_db_client import (
     detect_wechat_db_paths,
     get_mcp_clients_status,
     install_mcp_client,
-    pull_incremental_wechat_bundles,
     uninstall_mcp_client,
 )
 from bridge.win_integration import parse_hotkey_string
@@ -114,6 +111,7 @@ class TestParserAndStorage(unittest.TestCase):
             self.assertEqual(len(store.get_queued_bundles()), 2)
             found = store.list_bundles(search="Charlie")
             self.assertEqual(len(found), 1)
+            store.save_bundle(merged)
             did = store.record_delivery(
                 bundle_id=merged.bundle_id,
                 target_id="codex_cli",
@@ -202,7 +200,7 @@ class TestAdaptersAndIPC(unittest.TestCase):
 
         server = HTTPServer(("127.0.0.1", 0), MockOpenAI)
         port = server.server_address[1]
-        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         t.start()
         try:
             with tempfile.TemporaryDirectory() as tmp:
@@ -374,7 +372,7 @@ class TestWeChatDirectExportStatsAndMCP(unittest.TestCase):
                 if parsed.path == "/api/health":
                     self._send_json({"status": "ok"})
                 elif parsed.path == "/api/status":
-                    self._send_json({"hasData": True, "dbCount": 5, "tables": ["message_0.db"]})
+                    self._send_json({"selfWxid":"test","hasData": True, "dbCount": 5, "tables": ["message_0.db"]})
                 elif parsed.path == "/api/sessions":
                     last_t = state["messages"][-1]["time"]
                     self._send_json([
@@ -438,7 +436,7 @@ class TestWeChatDirectExportStatsAndMCP(unittest.TestCase):
 
         server = HTTPServer(("127.0.0.1", 0), MockWeChatCLI)
         port = server.server_address[1]
-        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         t.start()
         try:
             client = WeChatDBClient(base_url=f"http://127.0.0.1:{port}")
@@ -460,6 +458,10 @@ class TestWeChatDirectExportStatsAndMCP(unittest.TestCase):
                 store = InboxStore(db_path=root / "inbox.db")
                 wm_path = root / "wm.json"
 
+                from unittest.mock import patch
+                from bridge import providers
+                with store.service.transaction() as db, patch("bridge.providers.time.time", return_value=1):
+                    providers.configure(db,"wechat",dict(account_key=providers.digest("test"),mode="all"),0)
                 # 1st hourly sync: pulls 2 messages, creates 1 bundle, extracts 2 tasks
                 r1 = run_progress_sync(
                     config=cfg,

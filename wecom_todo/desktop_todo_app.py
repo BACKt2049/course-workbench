@@ -7,19 +7,10 @@ Clean thin wrapper reusing `bridge/desktop_todo_app.py` with standalone WeCom ap
 from __future__ import annotations
 
 import argparse
-import inspect
 import os
 from typing import Sequence
 
 DEFAULT_WECOM_THEME_ID = "wecom-indigo"
-
-
-def _supports_app_arg(fn: object) -> bool:
-    try:
-        src = inspect.getsource(fn)  # type: ignore[arg-type]
-        return "--app" in src
-    except Exception:
-        return False
 
 
 def build_launch_argv(mode: str = "both", *, supports_app_flag: bool = True) -> list[str]:
@@ -50,10 +41,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from bridge.desktop_todo_app import main as launch_bridge_desktop
 
-    launch_argv = build_launch_argv(
-        args.mode,
-        supports_app_flag=_supports_app_arg(launch_bridge_desktop),
-    )
+    launch_argv = build_launch_argv(args.mode)
     return int(launch_bridge_desktop(launch_argv))
 
 

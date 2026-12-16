@@ -1,0 +1,936 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#014c83">
+  <title>北洋工作台 · 前端预览</title>
+  <link rel="stylesheet" href="../bridge/tju/theme.css">
+  <link rel="stylesheet" href="../bridge/tju/workbench.css">
+  <style>
+    :root { --pv-soft: #eef5fc; --pv-pin: #b66119; }
+    body { min-height: 100vh; }
+    .pv-preview-note { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 12px 16px; margin-bottom: 18px; border-left: 4px solid var(--gold); background: #fffaf0; color: #60491a; border-radius: 8px; font-size: 13px; }
+    .pv-preview-note strong { color: #4c3510; }
+    .pv-preview-note code { background: #fff2d6; padding: 2px 6px; border-radius: 4px; }
+    .pv-view { display: block; }
+    .pv-view[hidden] { display: none !important; }
+    .pv-toolbar { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-bottom: 10px; }
+    .pv-toolbar input[type="search"] { flex: 1 1 230px; min-width: 190px; }
+    .pv-toolbar select { min-width: 128px; }
+    .pv-toolbar .pv-grow { flex: 1; }
+    .pv-muted { color: var(--muted); font-size: 12.5px; }
+    .pv-subgroup { margin: 15px 18px 0; color: var(--muted); font-size: 12px; font-weight: 700; display: flex; align-items: center; gap: 7px; }
+    .pv-subgroup::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--blue); opacity: .75; }
+    .pv-row .body { cursor: pointer; }
+    .pv-row.pinned { background: #fffdf8; }
+    .pv-row .pv-pin-mark { display: inline-block; margin-left: 6px; font-size: 12px; color: var(--pv-pin); vertical-align: 2px; }
+    .tag.pv-cat { background: var(--cat-bg, #edf4fb); color: var(--cat-fg, #235f94); border: 1px solid var(--cat-bd, #d5e5f5); }
+    .tag.pv-high { color: var(--red); background: #fff0ec; }
+    .tag.pv-soft { color: #4f657d; background: #f1f5f9; }
+    .pv-pin-btn { border: 0; background: transparent; min-height: 0; width: 34px; height: 34px; padding: 5px; border-radius: 50%; color: #b6c4d3; font-size: 17px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+    .pv-pin-btn:hover { background: #fff3e2; color: var(--pv-pin); border-color: transparent; }
+    .pv-pin-btn[aria-pressed="true"] { color: var(--pv-pin); background: #fff1de; }
+    .pv-task-row .more { font-size: 20px; color: #6d8298; }
+    .pv-task-row .more:hover { color: var(--blue); background: transparent; }
+    .pv-check { border-radius: 50%; }
+    .pv-aside-card { padding: 16px 18px 18px; }
+    .pv-aside-card h3 { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+    .pv-cat-tree { display: flex; flex-direction: column; gap: 2px; margin: 8px 0 12px; }
+    .pv-cat-row { display: flex; align-items: center; gap: 6px; min-height: 34px; padding: 4px 6px; border-radius: 6px; font-size: 13px; }
+    .pv-cat-row:hover { background: #f3f8fe; }
+    .pv-cat-row.child { margin-left: 22px; }
+    .pv-cat-dot { width: 9px; height: 9px; border-radius: 3px; flex: none; background: var(--cat); }
+    .pv-cat-name { border: 0; background: transparent; padding: 2px 0; min-height: 0; color: var(--ink); font: inherit; text-align: left; }
+    .pv-cat-name:hover { color: var(--blue); background: transparent; }
+    .pv-cat-count { margin-left: auto; color: var(--muted); font-size: 12px; min-width: 22px; text-align: right; }
+    .pv-icon-btn { border: 0; background: transparent; min-height: 26px; width: 27px; height: 27px; padding: 0; border-radius: 6px; color: #6e8398; font-size: 13px; display: inline-flex; align-items: center; justify-content: center; }
+    .pv-icon-btn:hover { background: #e7f1fb; color: var(--blue); border-color: transparent; }
+    .pv-icon-btn.danger:hover { color: var(--red); background: #fff0ec; }
+    .pv-aside-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .pv-aside-actions button { min-height: 32px; padding: 5px 10px; font-size: 12.5px; }
+    .pv-cat-msg { min-height: 18px; font-size: 12px; color: var(--muted); margin: 4px 0 0; }
+    .pv-cat-msg.err { color: var(--red); }
+    .pv-ai-summary { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 10px; }
+    .pv-ai-stat { flex: 1 1 70px; background: #f5f9fe; border: 1px solid #d8e7f5; border-radius: 7px; padding: 7px 9px; color: var(--muted); font-size: 11.5px; line-height: 1.4; }
+    .pv-ai-stat strong { display: block; font-size: 18px; color: var(--navy); line-height: 1.25; }
+    .pv-ai-review { display: flex; flex-direction: column; gap: 7px; margin: 8px 0; }
+    .pv-ai-review-item { border: 1px solid var(--line); border-radius: 7px; background: #fbfdff; padding: 8px 10px; display: flex; flex-direction: column; gap: 5px; }
+    .pv-ai-review-item strong { font-size: 12.5px; color: var(--ink); }
+    .pv-ai-review-item small { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+    .pv-ai-review-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .pv-ai-review-actions button { min-height: 28px; padding: 3px 9px; font-size: 12px; }
+    .pv-ai-toggle { margin: 10px 0 8px; align-items: flex-start; }
+    .pv-ai-toggle input { margin-top: 3px; }
+    .pv-ai-note { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 7px; background: #f3f8ff; border: 1px solid #d8e6f6; color: #28517a; font-size: 12.5px; line-height: 1.55; }
+    .pv-ai-note strong { color: var(--navy); }
+    .pv-ai-note.human { background: #f5fbf8; border-color: #d5eadf; color: #2b5b45; }
+    .pv-ai-note.human strong { color: #245740; }
+    .pv-ai-note.review { background: #fff9eb; border-color: #f0d28a; color: #7a5613; }
+    .pv-ai-note.review strong { color: #5f420d; }
+    .pv-origin-inline { font-size: 10px; font-weight: 700; margin-left: 4px; opacity: .7; letter-spacing: .02em; }
+    .tag.pv-review { color: #8a5410; background: #fff4df; border: 1px solid #f0d28a; }
+    .pv-review-btn { border-color: #e6c98f; background: #fffaf0; color: #7a5613; white-space: nowrap; }
+    .pv-review-btn[aria-pressed="true"] { background: #fff0d4; border-color: #d7ad5c; font-weight: 700; }
+    .pv-review-btn b { margin-left: 3px; color: #a35d00; }
+    .pv-tip { line-height: 1.7; }
+    .pv-tip ul { margin: 6px 0 0; padding-left: 18px; }
+    .pv-tip li { margin: 3px 0; }
+    .pv-api-grid { display: grid; grid-template-columns: minmax(235px, 300px) minmax(0, 1fr); gap: 22px; align-items: start; }
+    .pv-provider-panel, .pv-editor { padding: 0; overflow: hidden; }
+    .pv-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 16px 18px 12px; border-bottom: 1px solid var(--line); }
+    .pv-panel-head h3 { margin: 0; }
+    .pv-panel-head button { min-height: 32px; padding: 5px 10px; font-size: 12.5px; }
+    .pv-provider-list { display: flex; flex-direction: column; }
+    .pv-provider-item { display: flex; flex-direction: column; gap: 5px; width: 100%; border: 0; border-bottom: 1px solid #e5ecf3; border-radius: 0; background: #fff; min-height: 0; padding: 13px 16px; text-align: left; color: var(--ink); }
+    .pv-provider-item:last-child { border-bottom: 0; }
+    .pv-provider-item:hover { background: #f7faff; }
+    .pv-provider-item.selected { background: #eef6ff; box-shadow: inset 3px 0 var(--blue); }
+    .pv-provider-title { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--navy); font-weight: 700; font-size: 14px; }
+    .pv-provider-title span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pv-active-dot { width: 7px; height: 7px; border-radius: 50%; background: #12a36d; flex: none; box-shadow: 0 0 0 3px #dff5eb; }
+    .pv-provider-meta { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; color: var(--muted); font-size: 12px; }
+    .pv-provider-meta .pv-http-chip { color: #9a5a12; background: #fff4df; padding: 1px 5px; border-radius: 3px; font-size: 11px; }
+    .pv-provider-panel .pv-panel-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); background: #fbfdff; flex-wrap: wrap; }
+    .pv-provider-panel .pv-panel-foot button { min-height: 30px; padding: 4px 9px; font-size: 12px; }
+    .pv-editor-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 17px 20px 13px; border-bottom: 1px solid var(--line); }
+    .pv-editor-head h3 { margin: 0; }
+    .pv-active-badge { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; background: #e6f7ef; color: #087051; padding: 3px 9px; font-size: 12px; font-weight: 700; }
+    .pv-editor-body { display: flex; flex-direction: column; gap: 13px; padding: 17px 20px 18px; }
+    .pv-form-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+    .pv-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; flex: 0 0 auto; margin: 0; }
+    .pv-field > span { font-size: 12px; font-weight: 700; color: var(--muted); }
+    .pv-field input, .pv-field select { width: 100%; min-width: 0; margin-top: 0; }
+    .pv-field .pv-inline { display: flex; gap: 8px; align-items: center; }
+    .pv-field .pv-inline select { flex: 1; }
+    .pv-field .pv-inline button { flex: none; min-height: 37px; padding: 6px 11px; white-space: nowrap; }
+    .pv-hint { margin: 0; color: var(--muted); font-size: 12px; }
+    .pv-warning { display: flex; gap: 8px; align-items: flex-start; padding: 9px 11px; border-radius: 7px; border: 1px solid #f0d28a; background: #fff8e8; color: #7a5613; font-size: 12.5px; line-height: 1.55; }
+    .pv-warning[hidden] { display: none !important; }
+    .pv-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+    .pv-actions .pv-spacer { flex: 1; }
+    .pv-actions button { min-height: 35px; padding: 6px 13px; }
+    .pv-status { min-height: 20px; margin: 0; color: var(--muted); font-size: 12.5px; }
+    .pv-status.ok { color: #047857; }
+    .pv-status.err { color: var(--red); }
+    .pv-status.warn { color: #9a5a12; }
+    .pv-status-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 16px; padding: 10px 13px; border: 1px solid var(--line); border-radius: 8px; background: #fbfdff; color: var(--muted); font-size: 12.5px; }
+    .pv-status-bar strong { color: var(--ink); }
+    .pv-dialog { border: 0; border-radius: 14px; padding: 0; width: min(520px, calc(100vw - 28px)); height: fit-content; max-height: calc(100dvh - 28px); margin: auto; max-width: none; box-shadow: 0 24px 80px #0c2b4855; color: var(--ink); background: #fff; overflow: auto; }
+    .pv-dialog::backdrop { background: #0b2238b8; }
+    .pv-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 17px 20px 13px; border-bottom: 1px solid var(--line); }
+    .pv-dialog-head h3 { margin: 0; font-size: 17px; }
+    .pv-dialog-head button { border: 0; background: transparent; min-height: 30px; padding: 4px 8px; }
+    .pv-dialog-body { padding: 17px 20px 18px; display: flex; flex-direction: column; gap: 13px; }
+    .pv-dialog-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 20px 18px; flex-wrap: wrap; }
+    .pv-drawer { position: fixed; z-index: 40; top: 0; right: 0; margin: 0; width: min(500px, 100vw); height: 100dvh; max-height: 100dvh; border: 0; border-left: 1px solid var(--line); border-radius: 0; padding: 0; background: #fff; box-shadow: -18px 0 48px #0c2b4838; }
+    .pv-drawer::backdrop { background: #0b223880; }
+    .pv-drawer-body { padding: 17px 20px 20px; display: flex; flex-direction: column; gap: 13px; overflow: auto; height: calc(100dvh - 58px); }
+    .pv-drawer .pv-dialog-head { position: sticky; top: 0; background: #fff; z-index: 1; }
+    #nav button[disabled] { border: 1px solid transparent; filter: none; cursor: default; opacity: .8; }
+    .pv-detail-title { padding: 11px 13px; border: 1px solid var(--line); border-radius: 7px; background: #fbfdff; color: var(--ink); font-weight: 700; font-size: 15px; }
+    .pv-detail-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .pv-check-row { display: flex; align-items: center; gap: 9px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 7px; background: #fff; font-size: 13px; color: var(--ink); flex: 0 0 auto; margin: 0; min-width: 0; }
+    .pv-check-row input { min-height: 0; width: 16px; height: 16px; margin: 0; padding: 0; }
+    .pv-static-note { margin: 0; padding: 10px 12px; border-radius: 7px; border: 1px dashed #c8d8e8; background: #fbfdff; color: var(--muted); font-size: 12px; }
+    @media (max-width: 980px) {
+      .pv-api-grid { grid-template-columns: 1fr; }
+      .pv-form-row { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 760px) {
+      .pv-preview-note { align-items: flex-start; }
+      .pv-aside-actions button { flex: 1; }
+      .pv-row .pv-pin-btn { width: 30px; height: 30px; }
+      .pv-subgroup { margin: 14px 4px 0; }
+    }
+  </style>
+</head>
+<body>
+  <header class="campus-head">
+    <img class="wordmark" src="../bridge/tju/wordmark.png" alt="天津大学">
+    <div class="product">北洋工作台<small>BEIYANG WORKBENCH</small></div>
+    <div class="motto">实事求是</div>
+  </header>
+  <div class="layout">
+    <nav id="nav" aria-label="工作台导航">
+      <div class="caption">静态预览</div>
+      <button type="button" data-view="today"><svg width="19" height="19" viewBox="0 0 24 24"><path d="M4 5h16v15H4zM8 3v4m8-4v4M4 10h16m-12 4h3"/></svg>今天</button>
+      <button type="button" data-view="tasks" class="active" aria-current="page"><svg width="19" height="19" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M3 6l1 1 2-2m-3 7l1 1 2-2m-3 7l1 1 2-2"/></svg>全部任务</button>
+      <button type="button" disabled><svg width="19" height="19" viewBox="0 0 24 24"><path d="M3 4h18v16H3zM3 10h18M3 15h18M9 4v16m6-16v16"/></svg>课表与考试</button>
+      <button type="button" disabled><svg width="19" height="19" viewBox="0 0 24 24"><path d="M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-9l-6 4v-4H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1M8 10h.2m3.8 0h.2m3.8 0h.2"/></svg>AI 助手</button>
+      <div class="caption">设置</div>
+      <button type="button" data-view="api"><svg width="19" height="19" viewBox="0 0 24 24"><path d="M5 4h14v6H5zM5 14h14v6H5zM8 7h1m-1 10h1"/></svg>设置与来源</button>
+      <footer>
+        <div><strong>4.0 · 前端预览</strong><br><span class="pv-muted">仅静态演示，不读写真实数据</span></div>
+      </footer>
+    </nav>
+    <main id="content">
+      <div class="pv-preview-note">
+        <div><strong>界面预览</strong> · 点击导航或上方按钮：在「全部任务」查看内置 AI 自动分类、人工调整与置顶，在「设置与来源」查看多厂家 API 配置。所有数据都是示例。</div>
+        <div class="pv-view-switch"><button type="button" id="pvShowTasks">任务整理预览</button> <button type="button" id="pvShowApi">API 配置预览</button></div>
+      </div>
+
+      <section id="pvTasksView" class="pv-view">
+        <header class="bar">
+          <div class="chapter">
+            <h1>全部待办</h1>
+            <div class="pv-muted">内置 AI 先分好二级分类，人只处理拿不准或想调整的 · 重要事项置顶</div>
+          </div>
+          <div class="flex">
+            <span class="tag pv-soft">示例 9 项</span>
+            <button type="button" id="pvNewTask">＋ 新建任务</button>
+          </div>
+        </header>
+        <div class="pv-toolbar">
+          <input type="search" id="pvTaskSearch" placeholder="搜索任务、课程群或分类" aria-label="搜索任务">
+          <select id="pvSourceFilter" aria-label="筛选来源">
+            <option value="">全部来源</option>
+            <option value="wechat">微信</option>
+            <option value="qq">QQ</option>
+            <option value="wecom">企微</option>
+            <option value="manual">手动</option>
+          </select>
+          <select id="pvIdentityFilter" aria-label="筛选身份"></select>
+          <select id="pvCategoryFilter" aria-label="筛选分类"></select>
+          <button type="button" id="pvReviewFilter" class="pv-review-btn" aria-pressed="false">AI 待确认 <b id="pvReviewCount">2</b></button>
+          <button type="button" id="pvOpenTaskDrawer" class="primary">查看任务详情</button>
+        </div>
+        <div class="columns">
+          <div>
+            <div id="pvTaskList"></div>
+          </div>
+          <aside aria-label="AI 分类与分类管理">
+            <section class="panel pv-aside-card">
+              <h3>内置 AI 分类</h3>
+              <p class="pv-muted">AI 直接从现有分类树里选二级分类，随二级自动确定一级；人工改过的任务不会被覆盖。</p>
+              <div id="pvAiSummary" class="pv-ai-summary"></div>
+<label class="pv-check-row pv-ai-toggle"><input type="checkbox" id="pvAutoClassify" checked><span><strong>自动分类新任务</strong><br><small>使用当前激活的 AI 厂家；会发送任务标题、简要要求、分类名称和最多 8 条来源消息摘要，不发送完整聊天库。</small></span></label>
+              <div id="pvAiReview" class="pv-ai-review"></div>
+              <p id="pvAiMsg" class="pv-cat-msg" role="status"></p>
+              <div class="pv-aside-actions">
+                <button type="button" id="pvRunAiClassify">重新分类待处理</button>
+                <button type="button" id="pvReviewFilter2">查看待确认</button>
+              </div>
+            </section>
+            <section class="panel pv-aside-card">
+              <h3>分类管理</h3>
+              <p class="pv-muted">最多两级，分类只用于整理与筛选，不改身份、工作区或来源。</p>
+              <div id="pvCategoryTree" class="pv-cat-tree"></div>
+              <p id="pvCatMsg" class="pv-cat-msg" role="status"></p>
+              <div class="pv-aside-actions">
+                <button type="button" id="pvAddRootCat">＋ 一级分类</button>
+                <button type="button" id="pvOpenTaskDrawer2">任务分类示例</button>
+              </div>
+            </section>
+            <section class="panel pv-aside-card pv-tip">
+              <h3>预览可以试试</h3>
+              <ul>
+                <li>AI 自动把任务放进合适的二级分类，卡片上的分类徽标带「AI」；拿不准的会标「AI 待确认」。</li>
+                <li>点任务行打开详情，人可以直接改一级 / 二级分类并保存；保存后分类变为人工，AI 不再覆盖。</li>
+                <li>点右侧图钉立即置顶；置顶项始终排在最前，不会被微信任务淹没。</li>
+                <li>在 AI 分类面板的待确认清单里，可一键「确认」或「调整」；也可以在分类管理里维护 AI 可选的分类树。</li>
+              </ul>
+            </section>
+          </aside>
+        </div>
+      </section>
+
+      <section id="pvApiView" class="pv-view" hidden>
+        <header class="bar">
+          <div class="chapter">
+            <h1>API 厂家配置</h1>
+            <div class="pv-muted">像 DeepSeek Harness 一样保存多个厂家；密钥、地址和模型互不覆盖，也支持 http 地址</div>
+          </div>
+          <div class="flex"><span class="tag pv-soft">示例配置</span></div>
+        </header>
+        <div id="pvApiStatus" class="pv-status-bar"></div>
+        <div class="pv-api-grid" style="margin-top: 16px">
+          <section class="panel pv-provider-panel" aria-label="API 厂家列表">
+            <div class="pv-panel-head">
+              <h3>已保存的厂家</h3>
+              <button type="button" id="pvAddProvider">＋ 新增厂家</button>
+            </div>
+            <div id="pvProviderList" class="pv-provider-list"></div>
+            <div class="pv-panel-foot">
+              <button type="button" id="pvResetProviders">恢复默认厂家</button>
+              <span class="pv-muted">密钥只保存在本机</span>
+            </div>
+          </section>
+          <section class="panel pv-editor" aria-label="当前厂家配置">
+            <div class="pv-editor-head">
+              <h3 id="pvProviderTitle">DeepSeek 官方</h3>
+              <span id="pvActiveBadge" class="pv-active-badge">当前生效</span>
+            </div>
+            <div class="pv-editor-body">
+              <div class="pv-form-row">
+                <label class="pv-field"><span>厂家名称</span><input id="pvPName" type="text" maxlength="40" autocomplete="off"></label>
+                <label class="pv-field"><span>协议类型</span><select id="pvPKind"><option value="openai_compatible">OpenAI 兼容 API</option><option value="deepseek">DeepSeek 官方</option><option value="ollama">Ollama 原生</option><option value="local_openai">LM Studio / vLLM</option></select></label>
+              </div>
+              <label class="pv-field"><span>接口地址（Base URL）</span><input id="pvPUrl" type="url" spellcheck="false" placeholder="https://api.example.com/v1"></label>
+              <div id="pvHttpWarning" class="pv-warning" hidden></div>
+              <div class="pv-form-row">
+                <label class="pv-field"><span>API Key</span><div class="pv-inline"><input id="pvPKey" type="password" autocomplete="off" placeholder="请输入该厂家的 API Key"><button type="button" id="pvPKeyToggle">显示</button></div></label>
+                <label class="pv-field"><span>模型（只能从获取结果选择）</span><div class="pv-inline"><select id="pvPModel"></select><button type="button" id="pvFetchModels">获取模型</button></div></label>
+              </div>
+              <p class="pv-hint">获取模型会调用该厂家的模型列表接口；修改地址、协议或密钥后需要重新获取。模型名称不能手动填写。</p>
+              <div class="pv-actions">
+                <button type="button" id="pvTestProvider">测试连接</button>
+                <button type="button" id="pvSaveProvider">保存厂家</button>
+                <button type="button" id="pvActivateProvider" class="primary">保存并激活</button>
+                <span class="pv-spacer"></span>
+                <button type="button" id="pvDeleteProvider" class="danger">删除厂家</button>
+              </div>
+              <p id="pvProviderMsg" class="pv-status" role="status"></p>
+            </div>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="pvTaskDrawer" class="pv-drawer" aria-label="任务详情">
+    <div class="pv-dialog-head"><h3>任务详情</h3><button type="button" id="pvCloseTaskDrawer">关闭</button></div>
+    <div id="pvTaskDrawerBody" class="pv-drawer-body"></div>
+  </dialog>
+
+  <dialog id="pvCatDialog" class="pv-dialog">
+    <form method="dialog">
+      <div class="pv-dialog-head"><h3 id="pvCatDialogTitle">新增分类</h3><button type="button" id="pvCatClose">关闭</button></div>
+      <div class="pv-dialog-body">
+        <input type="hidden" id="pvCatId">
+        <label class="pv-field"><span>所属一级分类</span><select id="pvCatParent"></select></label>
+        <label class="pv-field"><span>分类名称</span><input id="pvCatName" type="text" maxlength="40" placeholder="例如：高等数学"></label>
+        <label class="pv-field"><span>标识颜色</span><input id="pvCatColor" type="color" value="#4a82bd"></label>
+        <p id="pvCatDialogMsg" class="pv-status" role="status"></p>
+      </div>
+      <div class="pv-dialog-foot"><button type="button" id="pvCatCancel">取消</button><button type="button" id="pvCatSave" class="primary">保存分类</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="pvProviderDialog" class="pv-dialog">
+    <form method="dialog">
+      <div class="pv-dialog-head"><h3>新增厂家</h3><button type="button" id="pvProviderClose">关闭</button></div>
+      <div class="pv-dialog-body">
+        <label class="pv-field"><span>从预设模板开始</span><select id="pvNewTemplate"><option value="">自定义配置</option></select></label>
+        <label class="pv-field"><span>厂家名称</span><input id="pvNewName" type="text" maxlength="40" placeholder="例如：我的内网 vLLM"></label>
+        <label class="pv-field"><span>协议类型</span><select id="pvNewKind"><option value="openai_compatible">OpenAI 兼容 API</option><option value="deepseek">DeepSeek 官方</option><option value="ollama">Ollama 原生</option><option value="local_openai">LM Studio / vLLM</option></select></label>
+        <label class="pv-field"><span>接口地址（Base URL）</span><input id="pvNewUrl" type="url" spellcheck="false" placeholder="https://api.example.com/v1 或 http://192.168.1.20:8000/v1"></label>
+        <label class="pv-field"><span>API Key（可留空，稍后再填）</span><input id="pvNewKey" type="password" autocomplete="off"></label>
+        <p id="pvNewMsg" class="pv-status" role="status"></p>
+      </div>
+      <div class="pv-dialog-foot"><button type="button" id="pvNewCancel">取消</button><button type="button" id="pvNewSave" class="primary">保存厂家</button></div>
+    </form>
+  </dialog>
+
+  <script>
+    "use strict";
+    const $ = (id) => document.getElementById(id);
+    const esc = (value) => String(value ?? "").replace(/[&<>"\']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "\'": "&#39;" }[char]));
+    const icon = (name) => {
+      const paths = {
+        pin: "M12 17v5M7 3h10l-1.5 6.5L19 12H5l3.5-2.5z",
+        edit: "M4 20h4l10-10-4-4L4 16zM14 4l4 4",
+        plus: "M12 5v14M5 12h14",
+        close: "M6 6l12 12M18 6L6 18",
+        chevron: "M9 6l6 6-6 6",
+        check: "M5 12l4 4L19 6"
+      };
+      return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + (paths[name] || "") + '"/></svg>';
+    };
+    const state = {
+      categories: [
+        { id: "course", name: "课程学习", parent: "", color: "#2267ab" },
+        { id: "math", name: "高等数学", parent: "course", color: "#3b82c4" },
+        { id: "signals", name: "信号与系统", parent: "course", color: "#2d6da3" },
+        { id: "software", name: "软件工程", parent: "course", color: "#4f6f9c" },
+        { id: "research", name: "科研与竞赛", parent: "", color: "#7356ad" },
+        { id: "project", name: "大创项目", parent: "research", color: "#8365c4" },
+        { id: "life", name: "个人生活", parent: "", color: "#b66119" },
+        { id: "errands", name: "日常杂事", parent: "life", color: "#c57b3d" }
+      ],
+      tasks: [
+        { id: 1, title: "完成信号与系统实验报告", source: "wechat", sourceTitle: "信号与系统课程群", identity: "本科生", category: "signals", categorySource: "ai", categoryConfidence: 0.94, needsReview: false, priority: "high", deadline: "明天 23:59", pinned: true, done: false },
+        { id: 2, title: "确认周五组会汇报顺序", source: "wechat", sourceTitle: "大创项目群", identity: "科研与竞赛", category: "project", categorySource: "ai", categoryConfidence: 0.86, needsReview: false, priority: "normal", deadline: "周五 18:00", pinned: true, done: false },
+        { id: 3, title: "高数第七章 7.3 习题", source: "wechat", sourceTitle: "高等数学课程群", identity: "本科生", category: "math", categorySource: "ai", categoryConfidence: 0.91, needsReview: false, priority: "normal", deadline: "今天 22:00", pinned: false, done: false },
+        { id: 4, title: "期中考试安排核对", source: "wechat", sourceTitle: "教务通知群", identity: "本科生", category: "math", categorySource: "ai", categoryConfidence: 0.63, needsReview: true, priority: "normal", deadline: "", pinned: false, done: false },
+        { id: 5, title: "软工迭代二：提交需求规格说明书", source: "wechat", sourceTitle: "软件工程课程群", identity: "本科生", category: "software", categorySource: "ai", categoryConfidence: 0.96, needsReview: false, priority: "high", deadline: "12-18 23:59", pinned: false, done: false },
+        { id: 6, title: "信号与系统实验三预习报告", source: "wechat", sourceTitle: "信号与系统课程群", identity: "本科生", category: "signals", categorySource: "ai", categoryConfidence: 0.89, needsReview: false, priority: "normal", deadline: "12-19 12:00", pinned: false, done: false },
+        { id: 7, title: "上传大创中期检查材料", source: "wechat", sourceTitle: "大创项目群", identity: "科研与竞赛", category: "project", categorySource: "ai", categoryConfidence: 0.9, needsReview: false, priority: "normal", deadline: "12-20 17:00", pinned: false, done: false },
+        { id: 8, title: "预约图书馆研讨室", source: "manual", sourceTitle: "手动添加", identity: "个人生活", category: "errands", categorySource: "human", categoryConfidence: 1, needsReview: false, priority: "low", deadline: "", pinned: false, done: false },
+        { id: 9, title: "回复导师关于选题的邮件", source: "wechat", sourceTitle: "导师交流群", identity: "科研与竞赛", category: "", categorySource: "", categoryConfidence: 0, needsReview: true, aiSuggestion: { category: "project", confidence: 0.58 }, priority: "normal", deadline: "", pinned: false, done: false }
+      ],
+      reviewOnly: false,
+      autoClassify: true,
+      providers: [
+        { id: "deepseek", name: "DeepSeek 官方", kind: "deepseek", template: "deepseek", baseUrl: "https://api.deepseek.com", keySet: true, keyHint: "sk-••••••••3f9a", models: ["deepseek-flash", "deepseek-v4-pro"], model: "deepseek-flash", active: true, builtin: true },
+        { id: "zhipu", name: "智谱 GLM", kind: "openai_compatible", template: "zhipu", baseUrl: "https://open.bigmodel.cn/api/paas/v4", keySet: true, keyHint: "••••••••7c2e", models: ["glm-4.5-air", "glm-4-flash"], model: "glm-4.5-air", active: false, builtin: true },
+        { id: "dashscope", name: "通义千问 DashScope", kind: "openai_compatible", template: "dashscope", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", keySet: false, keyHint: "", models: [], model: "", active: false, builtin: true },
+        { id: "siliconflow", name: "硅基流动", kind: "openai_compatible", template: "siliconflow", baseUrl: "https://api.siliconflow.cn/v1", keySet: false, keyHint: "", models: [], model: "", active: false, builtin: true },
+        { id: "ollama", name: "Ollama 本地", kind: "ollama", template: "ollama", baseUrl: "http://127.0.0.1:11434", keySet: false, keyHint: "", models: ["qwen2.5:7b", "qwen3:8b"], model: "qwen2.5:7b", active: false, builtin: true },
+        { id: "vllm", name: "我的内网 vLLM", kind: "openai_compatible", template: "", baseUrl: "http://192.168.1.20:8000/v1", keySet: true, keyHint: "local-••••••••", models: ["Qwen2.5-32B-Instruct", "DeepSeek-R1-Distill-Qwen-14B"], model: "Qwen2.5-32B-Instruct", active: false, builtin: false }
+      ],
+      selectedProvider: "deepseek",
+      selectedTask: null,
+      taskDraftCategory: "",
+      taskDraftPinned: false,
+      taskDraftPriority: "normal",
+      categoryDraftId: "",
+      categoryDraftParent: ""
+    };
+    const kindLabels = { deepseek: "DeepSeek 官方", openai_compatible: "OpenAI 兼容", ollama: "Ollama 原生", local_openai: "LM Studio / vLLM" };
+    const sourceLabels = { wechat: "微信", qq: "QQ", wecom: "企微", manual: "手动", course: "课程", zhihu: "知乎" };
+    const providerTemplates = [
+      { id: "deepseek", name: "DeepSeek 官方", kind: "deepseek", baseUrl: "https://api.deepseek.com" },
+      { id: "zhipu", name: "智谱 GLM", kind: "openai_compatible", baseUrl: "https://open.bigmodel.cn/api/paas/v4" },
+      { id: "dashscope", name: "通义千问 DashScope", kind: "openai_compatible", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1" },
+      { id: "siliconflow", name: "硅基流动", kind: "openai_compatible", baseUrl: "https://api.siliconflow.cn/v1" },
+      { id: "ollama", name: "Ollama 本地", kind: "ollama", baseUrl: "http://127.0.0.1:11434" },
+      { id: "local_openai", name: "LM Studio / vLLM", kind: "local_openai", baseUrl: "http://127.0.0.1:1234/v1" }
+    ];
+    const initialProviders = JSON.parse(JSON.stringify(state.providers));
+
+    function categoryById(id) { return state.categories.find((item) => item.id === id); }
+    function rootOf(id) { const cat = categoryById(id); if (!cat) return null; return cat.parent ? categoryById(cat.parent) : cat; }
+    function categoryPath(id) {
+      const cat = categoryById(id);
+      if (!cat) return [];
+      return cat.parent ? [categoryById(cat.parent), cat].filter(Boolean) : [cat];
+    }
+    function categoryLabel(id) { return categoryPath(id).map((item) => item.name).join(" / "); }
+    function colorPair(color) {
+      return { bg: color + "16", fg: color, bd: color + "44" };
+    }
+    function subtreeIds(id) {
+      const set = new Set([id]);
+      state.categories.forEach((cat) => { if (cat.parent === id) set.add(cat.id); });
+      return set;
+    }
+    function activeCount(id) {
+      const ids = subtreeIds(id);
+      return state.tasks.filter((task) => !task.done && ids.has(task.category)).length;
+    }
+    function taskMatches(task) {
+      if (task.done) return false;
+      if (state.reviewOnly && !task.needsReview) return false;
+      const query = $("pvTaskSearch").value.trim().toLowerCase();
+      const source = $("pvSourceFilter").value;
+      const identity = $("pvIdentityFilter").value;
+      const category = $("pvCategoryFilter").value;
+      if (query && !(task.title + " " + task.sourceTitle + " " + categoryLabel(task.category)).toLowerCase().includes(query)) return false;
+      if (source && task.source !== source) return false;
+      if (identity && task.identity !== identity) return false;
+      if (category === "__none__") { if (task.category) return false; }
+      else if (category) { const ids = subtreeIds(category); if (!ids.has(task.category)) return false; }
+      return true;
+    }
+    function renderTaskRow(task) {
+      const path = categoryPath(task.category);
+      const leaf = path[path.length - 1];
+      const colors = leaf ? colorPair(leaf.color) : null;
+      const origin = task.category ? (task.categorySource === "ai" ? '<span class="pv-origin-inline" title="由内置 AI 自动分类">AI</span>' : (task.categorySource === "human" ? '<span class="pv-origin-inline" title="人工分类，AI 不会覆盖">人工</span>' : "")) : "";
+      const badge = leaf ? '<span class="tag pv-cat" style="--cat-bg:' + colors.bg + ';--cat-fg:' + colors.fg + ';--cat-bd:' + colors.bd + '">' + esc(categoryLabel(task.category)) + origin + "</span>" : '<span class="tag pv-soft">未分类</span>';
+      const reviewTag = task.needsReview ? '<span class="tag pv-review">AI 待确认</span>' : "";
+      const tags = [];
+      if (task.priority === "high") tags.push('<span class="tag pv-high">高优先级</span>');
+      if (task.deadline) tags.push('<span class="tag limit">截止 · ' + esc(task.deadline) + "</span>");
+      return '<div class="row pv-row pv-task-row ' + (task.pinned ? "pinned" : "") + '" data-task="' + task.id + '">' +
+        '<button type="button" class="check pv-check" data-action="done" aria-label="标记完成" title="标记完成">' + icon("check") + "</button>" +
+        '<button type="button" class="body" data-action="open" aria-label="打开任务：' + esc(task.title) + '"><strong>' + esc(task.title) + (task.pinned ? '<span class="pv-pin-mark" aria-label="已置顶">置顶</span>' : "") + "</strong>" +
+        '<span class="meta">' + badge + reviewTag + '<span class="tag origin">' + esc(sourceLabels[task.source] || task.source) + " · " + esc(task.sourceTitle) + '</span><span class="tag pv-soft">' + esc(task.identity) + "</span>" + tags.join("") + "</span></button>" +
+        '<button type="button" class="pv-pin-btn" data-action="pin" aria-pressed="' + (task.pinned ? "true" : "false") + '" aria-label="' + (task.pinned ? "取消置顶" : "置顶任务") + '" title="' + (task.pinned ? "取消置顶" : "置顶任务") + '">' + icon("pin") + "</button>" +
+        '<button type="button" class="more" data-action="open" aria-label="查看任务详情" title="查看任务详情">' + icon("chevron") + "</button>" +
+      "</div>";
+    }
+    function renderTasks() {
+      const filtered = state.tasks.filter(taskMatches);
+      const pinned = filtered.filter((task) => task.pinned);
+      const rest = filtered.filter((task) => !task.pinned);
+      let html = "";
+      if (pinned.length) {
+        html += '<div class="group due"><span>置顶</span><b>' + pinned.length + "</b></div>" +
+          '<div class="panel pv-task-panel">' + pinned.map(renderTaskRow).join("") + "</div>";
+      }
+      const roots = state.categories.filter((cat) => !cat.parent);
+      let rendered = false;
+      roots.forEach((root) => {
+        const rootTasks = rest.filter((task) => { const r = rootOf(task.category); return r && r.id === root.id; });
+        if (!rootTasks.length) return;
+        rendered = true;
+        html += '<div class="group"><span>' + esc(root.name) + "</span><b>" + rootTasks.length + "</b></div>";
+        const direct = rootTasks.filter((task) => task.category === root.id);
+        const children = state.categories.filter((cat) => cat.parent === root.id);
+        let body = "";
+        if (direct.length) body += '<div class="pv-subgroup">未细分</div><div class="panel">' + direct.map(renderTaskRow).join("") + "</div>";
+        children.forEach((child) => {
+          const childTasks = rootTasks.filter((task) => task.category === child.id);
+          if (!childTasks.length) return;
+          body += '<div class="pv-subgroup">' + esc(child.name) + " · " + childTasks.length + '</div><div class="panel">' + childTasks.map(renderTaskRow).join("") + "</div>";
+        });
+        html += body;
+      });
+      const none = rest.filter((task) => !rootOf(task.category));
+      if (none.length) {
+        html += '<div class="group"><span>未分类</span><b>' + none.length + "</b></div>" +
+          '<div class="panel">' + none.map(renderTaskRow).join("") + "</div>";
+      }
+      if (!html) html = '<div class="blank"><h2>没有匹配的任务</h2><p>换一个分类筛选，或清除搜索条件试试。</p></div>';
+      $("pvTaskList").innerHTML = html;
+      $("pvTaskList").querySelectorAll("[data-action]").forEach((button) => {
+        button.onclick = () => {
+          const id = Number(button.closest("[data-task]").dataset.task);
+          const task = state.tasks.find((item) => item.id === id);
+          if (!task) return;
+          if (button.dataset.action === "pin") { task.pinned = !task.pinned; renderTasks(); renderCategoryTree(); return; }
+          if (button.dataset.action === "done") { task.done = true; renderTasks(); renderCategoryTree(); return; }
+          openTaskDrawer(task);
+        };
+      });
+      renderAiPanel();
+    }
+    function renderAiPanel() {
+      const active = state.tasks.filter((task) => !task.done);
+      const aiCount = active.filter((task) => task.category && task.categorySource === "ai").length;
+      const humanCount = active.filter((task) => task.categorySource === "human").length;
+      const review = active.filter((task) => task.needsReview);
+      $("pvAiSummary").innerHTML =
+        '<div class="pv-ai-stat"><strong>' + aiCount + "</strong>AI 自动归类</div>" +
+        '<div class="pv-ai-stat"><strong>' + humanCount + "</strong>人工确认</div>" +
+        '<div class="pv-ai-stat"><strong>' + review.length + "</strong>待确认</div>";
+      $("pvReviewCount").textContent = review.length;
+      $("pvReviewFilter").setAttribute("aria-pressed", String(state.reviewOnly));
+      const reviewBox = $("pvAiReview");
+      reviewBox.innerHTML = review.length ? review.map((task) => {
+        const suggested = task.category || (task.aiSuggestion && task.aiSuggestion.category) || "";
+        const confidence = task.category ? task.categoryConfidence : (task.aiSuggestion && task.aiSuggestion.confidence) || 0;
+        const percent = Math.round((confidence || 0) * 100);
+        const heading = task.category ? "AI 归类" : "AI 建议";
+        const suffix = task.category ? " · 待你确认" : " · 拿不准，暂未自动写入";
+        return '<div class="pv-ai-review-item"><strong>' + esc(task.title) + "</strong><small>" + heading + "：" + esc(categoryLabel(suggested) || "未分类") + (percent ? " · " + percent + "%" : "") + suffix + '</small><div class="pv-ai-review-actions"><button type="button" data-ai-confirm="' + task.id + '">' + (task.category ? "确认采用" : "采用建议") + '</button><button type="button" data-ai-adjust="' + task.id + '">调整分类</button></div></div>';
+      }).join("") : '<p class="pv-muted">目前没有待确认的 AI 分类。</p>';
+      reviewBox.querySelectorAll("[data-ai-confirm]").forEach((button) => { button.onclick = () => confirmAiTask(Number(button.dataset.aiConfirm)); });
+      reviewBox.querySelectorAll("[data-ai-adjust]").forEach((button) => { button.onclick = () => { const task = state.tasks.find((item) => item.id === Number(button.dataset.aiAdjust)); if (task) openTaskDrawer(task); }; });
+    }
+    function confirmAiTask(id) {
+      const task = state.tasks.find((item) => item.id === id);
+      if (!task) return;
+      if (!task.category && task.aiSuggestion) task.category = task.aiSuggestion.category;
+      if (!task.category) { $("pvAiMsg").textContent = "这项任务还没有可采用的分类建议，请打开详情手动选择。"; $("pvAiMsg").className = "pv-cat-msg err"; return; }
+      task.categorySource = "human";
+      task.categoryConfidence = 1;
+      task.needsReview = false;
+      delete task.aiSuggestion;
+      $("pvAiMsg").textContent = "已确认「" + task.title + "」的分类；之后 AI 不会覆盖你的人工分类。";
+      $("pvAiMsg").className = "pv-cat-msg";
+      renderTasks();
+      renderCategoryTree();
+      buildCategoryOptions();
+    }
+    function renderCategoryTree() {
+      const roots = state.categories.filter((cat) => !cat.parent);
+      $("pvCategoryTree").innerHTML = roots.map((root) => {
+        const children = state.categories.filter((cat) => cat.parent === root.id);
+        const rootRow = '<div class="pv-cat-row"><span class="pv-cat-dot" style="--cat:' + root.color + '"></span><button type="button" class="pv-cat-name" data-cat-edit="' + root.id + '">' + esc(root.name) + '</button><span class="pv-cat-count">' + activeCount(root.id) + '</span><button type="button" class="pv-icon-btn" data-cat-add="' + root.id + '" title="添加二级分类" aria-label="给' + esc(root.name) + '添加二级分类">' + icon("plus") + '</button><button type="button" class="pv-icon-btn" data-cat-edit="' + root.id + '" title="编辑分类" aria-label="编辑' + esc(root.name) + '">' + icon("edit") + '</button><button type="button" class="pv-icon-btn danger" data-cat-delete="' + root.id + '" title="删除分类" aria-label="删除' + esc(root.name) + '">×</button></div>';
+        const childRows = children.map((child) => '<div class="pv-cat-row child"><span class="pv-cat-dot" style="--cat:' + child.color + '"></span><button type="button" class="pv-cat-name" data-cat-edit="' + child.id + '">' + esc(child.name) + '</button><span class="pv-cat-count">' + activeCount(child.id) + '</span><button type="button" class="pv-icon-btn" data-cat-edit="' + child.id + '" title="编辑分类" aria-label="编辑' + esc(child.name) + '">' + icon("edit") + '</button><button type="button" class="pv-icon-btn danger" data-cat-delete="' + child.id + '" title="删除分类" aria-label="删除' + esc(child.name) + '">×</button></div>').join("");
+        return rootRow + childRows;
+      }).join("") + '<div class="pv-cat-row"><span class="pv-cat-dot" style="--cat:#94a8bb"></span><button type="button" class="pv-cat-name" data-cat-filter="__none__">未分类</button><span class="pv-cat-count">' + state.tasks.filter((task) => !task.done && !task.category).length + "</span></div>";
+      $("pvCategoryTree").querySelectorAll("[data-cat-edit]").forEach((button) => { button.onclick = () => openCategoryDialog(false, button.dataset.catEdit); });
+      $("pvCategoryTree").querySelectorAll("[data-cat-add]").forEach((button) => { button.onclick = () => openCategoryDialog(false, "", button.dataset.catAdd); });
+      $("pvCategoryTree").querySelectorAll("[data-cat-delete]").forEach((button) => { button.onclick = () => deleteCategory(button.dataset.catDelete); });
+      $("pvCategoryTree").querySelectorAll("[data-cat-filter]").forEach((button) => { button.onclick = () => { $("pvCategoryFilter").value = button.dataset.catFilter; renderTasks(); }; });
+    }
+    function buildCategoryOptions() {
+      const select = $("pvCategoryFilter");
+      const current = select.value;
+      let html = '<option value="">全部分类</option><option value="__none__">未分类</option>';
+      state.categories.filter((cat) => !cat.parent).forEach((root) => {
+        html += '<option value="' + root.id + '">' + esc(root.name) + "</option>";
+        state.categories.filter((cat) => cat.parent === root.id).forEach((child) => {
+          html += '<option value="' + child.id + '">　└ ' + esc(child.name) + "</option>";
+        });
+      });
+      select.innerHTML = html;
+      if ([...select.options].some((option) => option.value === current)) select.value = current;
+    }
+    function buildIdentityOptions() {
+      const select = $("pvIdentityFilter");
+      const current = select.value;
+      const identities = [...new Set(state.tasks.map((task) => task.identity))];
+      select.innerHTML = '<option value="">全部身份</option>' + identities.map((item) => '<option value="' + esc(item) + '">' + esc(item) + "</option>").join("");
+      if ([...select.options].some((option) => option.value === current)) select.value = current;
+    }
+    function openTaskDrawer(task) {
+      state.selectedTask = task.id;
+      state.taskDraftCategory = task.category;
+      state.taskDraftPinned = task.pinned;
+      state.taskDraftPriority = task.priority;
+      renderTaskDrawer();
+      if (!$("pvTaskDrawer").open) $("pvTaskDrawer").showModal();
+    }
+    function renderTaskDrawer() {
+      const task = state.tasks.find((item) => item.id === state.selectedTask);
+      if (!task) return;
+      const roots = state.categories.filter((cat) => !cat.parent);
+      const currentRoot = rootOf(state.taskDraftCategory);
+      const currentPath = categoryPath(state.taskDraftCategory);
+      const childId = currentPath.length === 2 ? currentPath[1].id : "";
+      const parentId = currentPath.length === 2 ? currentPath[0].id : (currentPath.length === 1 ? currentPath[0].id : "");
+      const children = state.categories.filter((cat) => cat.parent === parentId);
+      let aiNote = "";
+      if (task.categorySource === "ai" && task.category) {
+        const conf = Math.round((task.categoryConfidence || 0) * 100);
+        aiNote = '<div class="pv-ai-note ' + (task.needsReview ? "review" : "") + '"><strong>AI 自动分类' + (task.needsReview ? " · 待确认" : "") + "</strong><span>置信度 " + conf + "% · 内置 AI 从现有分类树中选出了二级分类，一级随之确定。" + (task.needsReview ? " AI 把握不足，你确认或改选后才会锁定，不再自动变动。" : " 想改可直接选下面的分类；改选并保存后转为人工分类，AI 不会覆盖。") + "</span>" + (task.needsReview ? '<div class="pv-ai-review-actions"><button type="button" id="pvDraftConfirmAi">确认当前分类</button></div>' : "") + "</div>";
+      } else if (task.categorySource === "human" && task.category) {
+        aiNote = '<div class="pv-ai-note human"><strong>人工分类 · 已锁定</strong><span>你已手动确认过这个分类，后续自动分类不会覆盖；随时可以在这里再次调整。</span></div>';
+      } else if (!task.category && task.aiSuggestion) {
+        const conf = Math.round((task.aiSuggestion.confidence || 0) * 100);
+        aiNote = '<div class="pv-ai-note review"><strong>AI 建议 · 待确认</strong><span>AI 拿不准，暂未自动写入。建议：' + esc(categoryLabel(task.aiSuggestion.category)) + "（" + conf + "%）。你可以采用建议，或直接从下方选择。</span><div class=\"pv-ai-review-actions\"><button type=\"button\" id=\"pvDraftUseSuggestion\">采用建议</button></div></div>";
+      } else if (!task.category) {
+        aiNote = '<div class="pv-ai-note"><strong>暂未分类</strong><span>内置 AI 眼下没有把握，可手动选择分类，或稍后重新让 AI 检查。</span></div>';
+      }
+      $("pvTaskDrawerBody").innerHTML =
+        '<div class="pv-detail-title">' + esc(task.title) + "</div>" +
+        '<div class="pv-detail-meta"><span class="tag origin">' + esc(sourceLabels[task.source] || task.source) + " · " + esc(task.sourceTitle) + '</span><span class="tag pv-soft">' + esc(task.identity) + '</span>' + (task.deadline ? '<span class="tag limit">截止 · ' + esc(task.deadline) + "</span>" : "") + "</div>" +
+        aiNote +
+        '<label class="pv-field"><span>一级分类</span><select id="pvDraftRoot"><option value="">未分类</option>' + roots.map((root) => '<option value="' + root.id + '" ' + (root.id === parentId ? "selected" : "") + '>' + esc(root.name) + "</option>").join("") + "</select></label>" +
+        '<label class="pv-field"><span>二级分类（可选）</span><select id="pvDraftChild" ' + (children.length ? "" : "disabled") + '>' + (children.length ? '<option value="">只归到一级分类</option>' + children.map((child) => '<option value="' + child.id + '" ' + (child.id === childId ? "selected" : "") + '>' + esc(child.name) + "</option>").join("") : '<option value="">该一级分类下暂无二级分类</option>') + "</select></label>" +
+        '<label class="pv-check-row"><input type="checkbox" id="pvDraftPinned" ' + (state.taskDraftPinned ? "checked" : "") + '><span><strong>置顶任务</strong><br><small>始终显示在所有未归档列表最上方，不会被微信任务淹没。</small></span></label>' +
+        '<label class="pv-field"><span>优先级</span><select id="pvDraftPriority"><option value="high" ' + (task.priority === "high" ? "selected" : "") + '>高</option><option value="normal" ' + (task.priority === "normal" ? "selected" : "") + '>普通</option><option value="low" ' + (task.priority === "low" ? "selected" : "") + '>低</option></select></label>' +
+        '<p class="pv-static-note">保存后会通过现有任务编辑接口写入 revision 与历史；如果别人同时修改，返回 409 并刷新提示，不静默覆盖。</p>' +
+        '<div class="pv-actions"><button type="button" id="pvDraftSave" class="primary">保存示例</button><button type="button" id="pvDraftCancel">取消</button><span class="pv-spacer"></span><button type="button" id="pvDraftManage">管理分类…</button></div>';
+      const rootSelect = $("pvDraftRoot");
+      rootSelect.onchange = () => {
+        state.taskDraftCategory = rootSelect.value;
+        renderTaskDrawer();
+      };
+      const childSelect = $("pvDraftChild");
+      childSelect.onchange = () => {
+        state.taskDraftCategory = childSelect.value || parentId;
+      };
+      $("pvDraftPinned").onchange = (event) => { state.taskDraftPinned = event.target.checked; };
+      $("pvDraftPriority").onchange = (event) => { state.taskDraftPriority = event.target.value; };
+      const useSuggestion = $("pvDraftUseSuggestion");
+      if (useSuggestion) useSuggestion.onclick = () => { state.taskDraftCategory = task.aiSuggestion.category; renderTaskDrawer(); };
+      const confirmBtn = $("pvDraftConfirmAi");
+      if (confirmBtn) confirmBtn.onclick = () => { confirmAiTask(task.id); $("pvTaskDrawer").close(); };
+      $("pvDraftSave").onclick = () => {
+        const previousCategory = task.category;
+        task.category = state.taskDraftCategory;
+        task.pinned = state.taskDraftPinned;
+        task.priority = state.taskDraftPriority;
+        if (task.category !== previousCategory) {
+          task.categorySource = task.category ? "human" : "";
+          task.categoryConfidence = task.category ? 1 : 0;
+          task.needsReview = false;
+          delete task.aiSuggestion;
+        }
+        $("pvTaskDrawer").close();
+        renderTasks();
+        renderCategoryTree();
+        buildCategoryOptions();
+      };
+      $("pvDraftCancel").onclick = () => $("pvTaskDrawer").close();
+      $("pvDraftManage").onclick = () => { $("pvTaskDrawer").close(); $("pvAddRootCat").focus(); };
+    }
+    function openCategoryDialog(editing, id, parent) {
+      state.categoryDraftId = editing ? id : "";
+      state.categoryDraftParent = parent || "";
+      $("pvCatDialogTitle").textContent = editing ? "编辑分类" : "新增分类";
+      const parentSelect = $("pvCatParent");
+      parentSelect.innerHTML = '<option value="">作为一级分类</option>' + state.categories.filter((cat) => !cat.parent).map((root) => '<option value="' + root.id + '">' + esc(root.name) + "</option>").join("");
+      const cat = categoryById(id);
+      const isChild = cat && cat.parent;
+      parentSelect.value = editing ? (isChild ? cat.parent : "") : (state.categoryDraftParent || "");
+      parentSelect.disabled = !!cat && (state.categories.some((item) => item.parent === cat.id) || isChild);
+      if (isChild) parentSelect.disabled = false;
+      $("pvCatName").value = cat ? cat.name : "";
+      $("pvCatColor").value = cat ? cat.color : "#4a82bd";
+      $("pvCatDialogMsg").textContent = "";
+      if (!$("pvCatDialog").open) $("pvCatDialog").showModal();
+      setTimeout(() => $("pvCatName").focus(), 30);
+    }
+    function saveCategory() {
+      const name = $("pvCatName").value.trim();
+      const parent = $("pvCatParent").value;
+      const color = $("pvCatColor").value;
+      const id = state.categoryDraftId;
+      const msg = $("pvCatDialogMsg");
+      if (!name) { msg.textContent = "请填写分类名称"; msg.className = "pv-status err"; return; }
+      if (name.length > 40) { msg.textContent = "分类名称不超过 40 字"; msg.className = "pv-status err"; return; }
+      if (state.categories.some((cat) => cat.id !== id && cat.parent === parent && cat.name.toLowerCase() === name.toLowerCase())) { msg.textContent = "同一级下已有同名分类，请换一个名称。"; msg.className = "pv-status err"; return; }
+      if (id) {
+        const cat = categoryById(id);
+        if (!cat) return;
+        if (cat.parent !== parent) { if (state.categories.some((item) => item.parent === id)) { msg.textContent = "有二级分类的一级分类不能移动为二级分类。"; msg.className = "pv-status err"; return; } cat.parent = parent; }
+        cat.name = name; cat.color = color;
+      } else {
+        state.categories.push({ id: "cat-" + Date.now().toString(36), name, parent, color });
+      }
+      $("pvCatDialog").close();
+      $("pvCatMsg").textContent = "示例已更新：分类列表与统计已刷新。";
+      $("pvCatMsg").className = "pv-cat-msg";
+      renderCategoryTree();
+      buildCategoryOptions();
+      renderTasks();
+    }
+    function deleteCategory(id) {
+      const cat = categoryById(id);
+      if (!cat) return;
+      const children = state.categories.filter((item) => item.parent === id).length;
+      const used = state.tasks.filter((task) => task.category === id || categoryPath(task.category).some((item) => item.id === id)).length;
+      if (children || used) {
+        $("pvCatMsg").textContent = "无法删除「" + cat.name + "」：仍有 " + children + " 个二级分类、" + used + " 项任务引用。请先移动或清理后再删除。";
+        $("pvCatMsg").className = "pv-cat-msg err";
+        return;
+      }
+      state.categories = state.categories.filter((item) => item.id !== id);
+      $("pvCatMsg").textContent = "已删除分类「" + cat.name + "」。";
+      $("pvCatMsg").className = "pv-cat-msg";
+      renderCategoryTree();
+      buildCategoryOptions();
+      renderTasks();
+    }
+    function selectedProvider() { return state.providers.find((item) => item.id === state.selectedProvider) || state.providers[0]; }
+    function isLocalHost(host) { return ["localhost", "127.0.0.1", "::1", "[::1]"].includes(String(host || "").toLowerCase()); }
+    function urlInfo(url) {
+      try { const parsed = new URL(url); return { scheme: parsed.protocol.replace(":", ""), host: parsed.hostname, local: isLocalHost(parsed.hostname) }; } catch { return { scheme: "", host: "", local: false }; }
+    }
+    function renderProviderList() {
+      $("pvProviderList").innerHTML = state.providers.map((provider) => {
+        const info = urlInfo(provider.baseUrl);
+        const active = provider.active;
+        const http = info.scheme === "http";
+        return '<button type="button" class="pv-provider-item ' + (provider.id === state.selectedProvider ? "selected" : "") + '" data-provider="' + provider.id + '">' +
+          '<span class="pv-provider-title">' + (active ? '<i class="pv-active-dot" title="当前生效"></i>' : "") + "<span>" + esc(provider.name) + "</span>" + (provider.builtin ? '<span class="tag pv-soft" style="margin-left:auto">内置</span>' : '<span class="tag pv-soft" style="margin-left:auto">自定义</span>') + "</span>" +
+          '<span class="pv-provider-meta"><span>' + esc(pathHost(provider.baseUrl)) + "</span><span>" + (provider.keySet ? "已保存密钥" : "未配置密钥") + "</span><span>" + (provider.model ? esc(provider.model) : "未获取模型") + "</span>" + (http ? '<span class="pv-http-chip">HTTP</span>' : "") + "</span>" +
+        "</button>";
+      }).join("");
+      $("pvProviderList").querySelectorAll("[data-provider]").forEach((button) => { button.onclick = () => selectProvider(button.dataset.provider); });
+    }
+    function pathHost(url) { try { const u = new URL(url); return u.host; } catch { return url; } }
+    function renderProviderEditor() {
+      const provider = selectedProvider();
+      if (!provider) return;
+      $("pvProviderTitle").textContent = provider.name;
+      $("pvActiveBadge").hidden = !provider.active;
+      $("pvPName").value = provider.name;
+      $("pvPKind").value = provider.kind;
+      $("pvPUrl").value = provider.baseUrl;
+      $("pvPKey").value = "";
+      $("pvPKey").type = "password";
+      $("pvPKeyToggle").textContent = "显示";
+      $("pvPKey").placeholder = provider.keySet ? "已保存（" + (provider.keyHint || "••••••••") + "），留空沿用" : "请输入该厂家的 API Key";
+      const select = $("pvPModel");
+      if (provider.models && provider.models.length) {
+        select.disabled = false;
+        select.innerHTML = provider.models.map((model) => '<option value="' + esc(model) + '" ' + (model === provider.model ? "selected" : "") + '>' + esc(model) + "</option>").join("");
+        if (!provider.models.includes(provider.model)) select.value = provider.models[0];
+      } else {
+        select.disabled = true;
+        select.innerHTML = '<option value="">请先点击「获取模型」</option>';
+      }
+      $("pvDeleteProvider").disabled = provider.builtin;
+      $("pvDeleteProvider").title = provider.builtin ? "内置厂家不可删除，可用「恢复默认厂家」重置" : "删除这个自定义厂家";
+      updateHttpWarning();
+      $("pvProviderMsg").textContent = "";
+      $("pvProviderMsg").className = "pv-status";
+      renderApiStatus();
+    }
+    function selectProvider(id) {
+      if (id === state.selectedProvider) return;
+      state.selectedProvider = id;
+      renderProviderList();
+      renderProviderEditor();
+    }
+    function updateHttpWarning() {
+      const url = $("pvPUrl").value.trim();
+      const info = urlInfo(url);
+      const box = $("pvHttpWarning");
+      if (info.scheme === "http" && !info.local) {
+        box.hidden = false;
+        box.innerHTML = '<span aria-hidden="true">⚠</span><span><strong>HTTP 明文地址</strong>：发往该厂家的消息摘要会经过未加密网络，可能被同网段设备读取。仅建议用于可信内网或本机网关；能使用 HTTPS 时请优先改用 HTTPS。</span>';
+      } else {
+        box.hidden = true;
+        box.innerHTML = "";
+      }
+    }
+    function renderApiStatus() {
+      const active = state.providers.find((item) => item.active);
+      const count = state.providers.length;
+      $("pvApiStatus").innerHTML = active ?
+        '<span>当前生效：</span><strong>' + esc(active.name) + " · " + esc(active.model || "未选择模型") + '</strong><span>· ' + esc(active.baseUrl) + '</span><span style="margin-left:auto">已保存 ' + count + " 个厂家；密钥只保存在本机，不回显。</span>" :
+        '<span>当前未激活 API 厂家（可使用内置规则）</span><span style="margin-left:auto">已保存 ' + count + " 个厂家</span>";
+    }
+    function providerMessage(text, kind) { $("pvProviderMsg").textContent = text; $("pvProviderMsg").className = "pv-status " + (kind || ""); }
+    function collectProviderForm() {
+      const provider = selectedProvider();
+      if (!provider) return null;
+      provider.name = $("pvPName").value.trim() || provider.name;
+      provider.kind = $("pvPKind").value;
+      provider.baseUrl = $("pvPUrl").value.trim().replace(/\/+$/, "");
+      const key = $("pvPKey").value.trim();
+      if (key) { provider.keySet = true; provider.keyHint = key.slice(0, 3) + "••••••••" + (key.length > 3 ? key.slice(-3) : ""); }
+      if ($("pvPKind").value === "ollama") provider.keySet = false;
+      const modelSelect = $("pvPModel");
+      if (!modelSelect.disabled && modelSelect.value) provider.model = modelSelect.value;
+      return provider;
+    }
+    function saveProvider(activate) {
+      const provider = collectProviderForm();
+      if (!provider) return;
+      if (!/^https?:\/\//i.test(provider.baseUrl)) { providerMessage("接口地址需以 http:// 或 https:// 开头，并包含主机名。", "err"); return; }
+      if (provider.kind !== "ollama" && !provider.keySet) { providerMessage("请先填写该厂家的 API Key，或从已保存密钥的厂家开始。", "err"); return; }
+      const missingModel = !provider.models || !provider.models.length || !provider.model;
+      if (missingModel) { providerMessage("请先点击「获取模型」，并从返回列表中选择模型；保存可先不激活。", "warn"); }
+      if (activate) {
+        if (!provider.model) { providerMessage("激活前必须获取并选择一个模型。", "err"); return; }
+        state.providers.forEach((item) => { item.active = item.id === provider.id; });
+      }
+      $("pvPKey").value = "";
+      renderProviderList();
+      renderProviderEditor();
+      providerMessage(activate ? "已保存并激活「" + provider.name + "」；其他厂家的地址、密钥和模型仍保留。" : (missingModel ? "已保存「" + provider.name + "」的配置，但尚未获取模型；先获取模型后才能激活。" : "已保存「" + provider.name + "」的配置，尚未切换当前生效厂家。"), missingModel ? "warn" : "ok");
+    }
+    function fetchProviderModels() {
+      const provider = collectProviderForm();
+      if (!provider) return;
+      const info = urlInfo(provider.baseUrl);
+      if (info.scheme !== "http" && info.scheme !== "https") { providerMessage("请先填写有效的接口地址（http/https）。", "err"); return; }
+      if (provider.kind !== "ollama" && !provider.keySet) { providerMessage("请先填写 API Key（已有密钥可留空沿用）；获取模型需要访问该厂家的 /models 接口。", "err"); return; }
+      const samples = {
+        deepseek: ["deepseek-flash", "deepseek-v4-pro"],
+        ollama: ["qwen2.5:7b", "qwen3:8b", "deepseek-r1:8b"],
+        local_openai: ["Qwen2.5-32B-Instruct", "DeepSeek-R1-Distill-Qwen-14B"],
+        openai_compatible: ["Qwen2.5-32B-Instruct", "DeepSeek-R1-Distill-Qwen-14B", "glm-4.5-air"]
+      };
+      provider.models = (samples[provider.kind] || []).slice();
+      provider.model = provider.model && provider.models.includes(provider.model) ? provider.model : provider.models[0];
+      renderProviderEditor();
+      providerMessage("已从 " + provider.baseUrl + "/models 获取 " + provider.models.length + " 个模型并填入下拉列表；模型名称不可手填。", "ok");
+    }
+    function testProvider() {
+      const provider = collectProviderForm();
+      if (!provider) return;
+      if (provider.kind !== "ollama" && !provider.keySet) { providerMessage("测试失败：未填写 API Key。请填写密钥，或选择已保存密钥的厂家后重试。", "err"); return; }
+      if (!provider.model) { providerMessage("测试失败：请先点击「获取模型」并选择模型。", "err"); return; }
+      providerMessage("连接成功（示例）：" + provider.name + " · " + provider.model + " 响应正常，耗时 128 ms。", "ok");
+    }
+    function openProviderDialog() {
+      const tpl = $("pvNewTemplate");
+      tpl.innerHTML = '<option value="">自定义配置</option>' + providerTemplates.map((item) => '<option value="' + item.id + '">' + esc(item.name) + "</option>").join("");
+      $("pvNewName").value = "";
+      $("pvNewKind").value = "openai_compatible";
+      $("pvNewUrl").value = "";
+      $("pvNewKey").value = "";
+      $("pvNewMsg").textContent = "";
+      if (!$("pvProviderDialog").open) $("pvProviderDialog").showModal();
+    }
+    function applyProviderTemplate() {
+      const template = providerTemplates.find((item) => item.id === $("pvNewTemplate").value);
+      if (!template) return;
+      $("pvNewName").value = template.name;
+      $("pvNewKind").value = template.kind;
+      $("pvNewUrl").value = template.baseUrl;
+    }
+    function addProvider() {
+      const name = $("pvNewName").value.trim();
+      const url = $("pvNewUrl").value.trim();
+      if (!name) { $("pvNewMsg").textContent = "请填写厂家名称"; $("pvNewMsg").className = "pv-status err"; return; }
+      if (!/^https?:\/\//i.test(url)) { $("pvNewMsg").textContent = "接口地址需以 http:// 或 https:// 开头"; $("pvNewMsg").className = "pv-status err"; return; }
+      const id = "custom-" + Date.now().toString(36);
+      const key = $("pvNewKey").value.trim();
+      state.providers.push({ id, name, kind: $("pvNewKind").value, template: "", baseUrl: url.replace(/\/+$/, ""), keySet: !!key, keyHint: key ? key.slice(0, 3) + "••••••••" : "", models: [], model: "", active: false, builtin: false });
+      state.selectedProvider = id;
+      $("pvProviderDialog").close();
+      renderProviderList();
+      renderProviderEditor();
+      providerMessage("已新增厂家「" + name + "」。先点击「获取模型」选择模型，再保存并激活；地址可以随时修改。", "ok");
+    }
+    function deleteSelectedProvider() {
+      const provider = selectedProvider();
+      if (!provider) return;
+      if (provider.builtin) { providerMessage("内置厂家不可删除；可以修改配置或使用「恢复默认厂家」。", "err"); return; }
+      state.providers = state.providers.filter((item) => item.id !== provider.id);
+      state.selectedProvider = state.providers[0]?.id || "";
+      if (!state.providers.some((item) => item.active)) state.providers.forEach((item) => { item.active = item.id === state.selectedProvider; });
+      renderProviderList();
+      renderProviderEditor();
+    }
+    function resetProviders() {
+      state.providers = JSON.parse(JSON.stringify(initialProviders));
+      state.selectedProvider = "deepseek";
+      renderProviderList();
+      renderProviderEditor();
+    }
+    function setView(view) {
+      const tasks = view !== "api";
+      $("pvTasksView").hidden = !tasks;
+      $("pvApiView").hidden = tasks;
+      document.querySelectorAll("#nav button[data-view]").forEach((button) => {
+        const active = (button.dataset.view === "api") === (view === "api") || (tasks && ["today", "tasks"].includes(button.dataset.view));
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-current", active ? "page" : "false");
+      });
+      if (view === "api") { renderProviderList(); renderProviderEditor(); } else { buildCategoryOptions(); buildIdentityOptions(); renderCategoryTree(); renderTasks(); }
+      window.scrollTo({ top: 0, behavior: "instant" });
+    }
+    document.querySelectorAll("#nav button[data-view]").forEach((button) => { button.onclick = () => setView(button.dataset.view); });
+    $("pvShowTasks").onclick = () => setView("tasks");
+    $("pvShowApi").onclick = () => setView("api");
+    $("pvTaskSearch").oninput = renderTasks;
+    $("pvSourceFilter").onchange = renderTasks;
+    $("pvIdentityFilter").onchange = renderTasks;
+    $("pvCategoryFilter").onchange = renderTasks;
+    function toggleReviewOnly() {
+      state.reviewOnly = !state.reviewOnly;
+      $("pvAiMsg").textContent = state.reviewOnly ? "当前只显示 AI 待确认任务；再次点击可返回全部任务。" : "";
+      $("pvAiMsg").className = "pv-cat-msg";
+      renderTasks();
+    }
+    $("pvReviewFilter").onclick = toggleReviewOnly;
+    $("pvReviewFilter2").onclick = toggleReviewOnly;
+    $("pvAutoClassify").onchange = (event) => {
+      state.autoClassify = event.target.checked;
+      $("pvRunAiClassify").disabled = !state.autoClassify;
+      $("pvAiMsg").textContent = state.autoClassify ? "自动分类已开启：新任务会先由内置 AI 尝试归类，拿不准的进入待确认清单。" : "自动分类已关闭：已有分类保留，新任务不会自动归类；你仍可在任务详情里手动选择。";
+      $("pvAiMsg").className = "pv-cat-msg";
+    };
+    $("pvRunAiClassify").onclick = () => {
+      if (!state.autoClassify) { $("pvAiMsg").textContent = "自动分类已关闭，请先打开开关。"; $("pvAiMsg").className = "pv-cat-msg err"; return; }
+      const pending = state.tasks.filter((task) => !task.done && (task.needsReview || !task.category)).length;
+      $("pvAiMsg").textContent = pending ? "AI 重新检查了待处理任务：仍有 " + pending + " 项拿不准或未分类，已留在待确认清单。" : "AI 重新检查完成：没有需要人工确认的分类。";
+      $("pvAiMsg").className = "pv-cat-msg";
+      renderTasks();
+    };
+    $("pvOpenTaskDrawer").onclick = () => openTaskDrawer(state.tasks[0]);
+    $("pvOpenTaskDrawer2").onclick = () => openTaskDrawer(state.tasks.find((task) => task.id === 1) || state.tasks[0]);
+    $("pvNewTask").onclick = () => { $("pvTaskSearch").focus(); $("pvCatMsg").textContent = "静态预览：新建任务后会先由内置 AI 尝试分类；点任意任务可查看详情、调整分类或置顶。"; };
+    $("pvAddRootCat").onclick = () => openCategoryDialog(false, "", "");
+    $("pvCatSave").onclick = saveCategory;
+    $("pvCatCancel").onclick = () => $("pvCatDialog").close();
+    $("pvCatClose").onclick = () => $("pvCatDialog").close();
+    $("pvCloseTaskDrawer").onclick = () => $("pvTaskDrawer").close();
+    $("pvTaskDrawer").onclick = (event) => { if (event.target === $("pvTaskDrawer")) $("pvTaskDrawer").close(); };
+    $("pvAddProvider").onclick = openProviderDialog;
+    $("pvNewTemplate").onchange = applyProviderTemplate;
+    $("pvNewSave").onclick = addProvider;
+    $("pvNewCancel").onclick = () => $("pvProviderDialog").close();
+    $("pvProviderClose").onclick = () => $("pvProviderDialog").close();
+    $("pvPUrl").oninput = updateHttpWarning;
+    $("pvPKeyToggle").onclick = () => { const input = $("pvPKey"); input.type = input.type === "password" ? "text" : "password"; $("pvPKeyToggle").textContent = input.type === "password" ? "显示" : "隐藏"; };
+    $("pvFetchModels").onclick = fetchProviderModels;
+    $("pvTestProvider").onclick = testProvider;
+    $("pvSaveProvider").onclick = () => saveProvider(false);
+    $("pvActivateProvider").onclick = () => saveProvider(true);
+    $("pvDeleteProvider").onclick = deleteSelectedProvider;
+    $("pvResetProviders").onclick = resetProviders;
+    $("pvPName").oninput = () => { const provider = selectedProvider(); if (provider) { $("pvProviderTitle").textContent = $("pvPName").value.trim() || provider.name; } };
+    $("pvPKind").onchange = () => { updateHttpWarning(); };
+    buildIdentityOptions();
+    buildCategoryOptions();
+    renderCategoryTree();
+    renderTasks();
+    renderProviderList();
+    renderProviderEditor();
+  </script>
+</body>
+</html>

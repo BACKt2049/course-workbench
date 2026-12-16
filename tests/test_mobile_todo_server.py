@@ -30,7 +30,7 @@ class MobileTodoServerTests(unittest.TestCase):
         )
         self.port = self.server.server_address[1]
         self.base = f"http://127.0.0.1:{self.port}"
-        self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self._thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         self._thread.start()
 
         self.no_proxy = urllib.request.ProxyHandler({})
@@ -63,6 +63,26 @@ class MobileTodoServerTests(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as ctx2:
                 opener.open(f"{self.base}{forbidden}", timeout=5)
             self.assertEqual(ctx2.exception.code, 404)
+
+    def test_campus_assets_available_before_login(self) -> None:
+        opener = self._opener()
+        with opener.open(f"{self.base}/", timeout=5) as resp:
+            html = resp.read().decode("utf-8")
+            self.assertIn("/tju/theme.css", html)
+            self.assertIn("/tju/mobile.css", html)
+            self.assertIn("/tju/wordmark.png", html)
+        for name in ("theme.css", "mobile.css", "workbench.css", "wordmark.png", "campus.png"):
+            with self.subTest(name=name), opener.open(f"{self.base}/tju/{name}", timeout=5) as resp:
+                image = name.endswith(".png")
+                self.assertEqual(resp.headers.get_content_type(), "image/png" if image else "text/css")
+                data = resp.read()
+                self.assertTrue(data.startswith(b"\x89PNG") if image else b"{" in data)
+        with opener.open(f"{self.base}/manifest.webmanifest", timeout=5) as resp:
+            self.assertEqual(json.load(resp)["theme_color"], "#014c83")
+        for path in ("/tju/README.md", "/tju/../mobile_todo_server.py"):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                opener.open(self.base + path, timeout=5)
+            self.assertEqual(ctx.exception.code, 404)
 
     def test_magic_link_auth_and_full_crud_sync(self) -> None:
         jar = http.cookiejar.CookieJar()

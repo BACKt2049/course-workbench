@@ -4,7 +4,7 @@ import { decodeMessageContent } from "../db/codec.js";
 import { loadContactMap } from "../db/query-contacts.js";
 import { getConfig } from "../config.js";
 import { findRecalledMessage } from "./recall-store.js";
-import type { Message } from "../db/models.js";
+import type { ForwardItem, Message } from "../db/models.js";
 import type { Database } from "sql.js";
 
 export function toLocalISO(date: Date): string {
@@ -54,7 +54,8 @@ export function listMsgTables(db: Database): string[] {
 
 export async function parseMessageRow(
   row: unknown[],
-  defaultTalker: string
+  defaultTalker: string,
+  workbench = false
 ): Promise<Message> {
   const seq = Number(row[0]) || 0;
   const createTime = Number(row[1]) || 0;
@@ -70,6 +71,9 @@ export async function parseMessageRow(
     rawText = await decodeMessageContent(Buffer.from(rawContent));
   } else if (rawContent != null) {
     rawText = String(rawContent);
+  }
+  if (workbench && !rawText && (localType === 1 || localType === 49) && compressContent instanceof Uint8Array) {
+    rawText = await decodeMessageContent(compressContent);
   }
 
   const isChatRoom = defaultTalker.endsWith("@chatroom");
@@ -110,6 +114,8 @@ export async function parseMessageRow(
     content = getMediaTypeLabel(localType);
   } else if (localType === 3 || localType === 43) {
     content = getMediaTypeLabel(localType);
+  } else if (localType === 47 && workbench) {
+    content = "[表情]";
   } else if (localType === 47) {
     const cdnMatch = content.match(/cdnurl\s*=\s*"([^"]+)"/);
     if (cdnMatch) {
@@ -151,11 +157,15 @@ export async function parseMessageRow(
   }
 
   let subMessages: string[] | undefined;
-  let referSeq: number | undefined;
+  let referSeq: string | undefined;
+  let appResult: AppMessageResult | undefined;
   if (localType === 49 && content.includes("<")) {
-    const appResult = extractAppMessage(content);
-    content = appResult.content;
+    appResult = extractAppMessage(content, workbench);
     appType = appResult.appType;
+    // Only the author's own words belong to this event. Keep the reference by ID.
+    content = workbench && appType === 57
+      ? appResult.content.split("\n▎回复 ", 1)[0]
+      : appResult.content;
     appUrl = appResult.appUrl;
     appThumbUrl = appResult.appThumbUrl;
     appDescription = appResult.appDescription;
@@ -194,7 +204,7 @@ export async function parseMessageRow(
   }
 
   let revokedOriginal: string | undefined;
-  if (localType === 10002) {
+  if (!workbench && localType === 10002) {
     const isoTime = new Date(createTime * 1000).toISOString();
     const recalled = findRecalledMessage(defaultTalker, seq, isoTime);
     if (recalled) {
@@ -204,6 +214,10 @@ export async function parseMessageRow(
 
   return {
     seq,
+    serverId: typeof row[8] === "string" && /^[1-9]\d*$/.test(row[8]) ? row[8] : undefined,
+    replyId: referSeq,
+    senderId: sender,
+    file: appResult?.file,
     time: toLocalISO(new Date(createTime * 1000)),
     talker: defaultTalker,
     sender,
@@ -214,6 +228,9 @@ export async function parseMessageRow(
     mediaPath,
     emojiUrl,
     appType,
+    appTitle: appResult?.appTitle,
+    forwardTree: appResult?.forwardTree,
+    truncated: appResult?.truncated,
     appUrl,
     appThumbUrl,
     appDescription,
@@ -239,7 +256,7 @@ export function clearSelfCache() {
 
 export function getSelfAvatar() { return selfAvatarCache; }
 
-export async function resolveSenderNames(dataDir: string, messages: Message[]): Promise<void> {
+export async function resolveSenderNames(dataDir: string, messages: Message[], namesOnly = false): Promise<void> {
   const config = getConfig();
   const wxids = new Set<string>();
   for (const m of messages) {
@@ -248,7 +265,7 @@ export async function resolveSenderNames(dataDir: string, messages: Message[]): 
   if (config.selfWxid) wxids.add(config.selfWxid);
   if (wxids.size === 0) return;
 
-  const map = await loadContactMap(dataDir, [...wxids]);
+  const map = await loadContactMap(dataDir, [...wxids], namesOnly);
   if (config.selfWxid && !selfAvatarCache) {
     selfAvatarCache = map.get(config.selfWxid)?.smallHeadUrl;
   }
@@ -265,7 +282,6 @@ export async function resolveSenderNames(dataDir: string, messages: Message[]): 
       m.senderAvatar = selfAvatarCache;
     }
   }
-  console.log(`[DEBUG] selfWxid=${config.selfWxid} selfAvatar=${!!selfAvatarCache}`);
 }
 
 export function getMediaTypeLabel(localType: number): string {
@@ -347,6 +363,10 @@ function extractVoiceTranscription(data: Buffer): string | undefined {
 
 export interface AppMessageResult {
   content: string;
+  appTitle?: string;
+  file?: Message["file"];
+  forwardTree?: ForwardItem[];
+  truncated?: boolean;
   appType?: number;
   appUrl?: string;
   appThumbUrl?: string;
@@ -355,35 +375,106 @@ export interface AppMessageResult {
   appArticles?: import("../db/models.js").AppArticle[];
   referContent?: string;
   referSender?: string;
-  referSeq?: number;
+  referSeq?: string;
   subMessages?: string[];
 }
 
-export function extractAppMessage(raw: string): AppMessageResult {
+function field(xml: string, name: string): string {
+  const value = xml.match(new RegExp("<" + name + ">([\\s\\S]*?)</" + name + ">"))?.[1].trim() || "";
+  return value.replace(/^<!\[CDATA\[([\s\S]*)\]\]>$/, "$1").trim();
+}
+
+function articleUrl(value: string): string {
+  // Decoding an entire URL changes escaped query separators and can throw on a stray '%'.
+  if (/^https?%3a/i.test(value)) {
+    try { value = decodeURIComponent(value); } catch { return ""; }
+  }
+  return value.replace(/&amp;/g, "&").replace(/^http:\/\/mp\.weixin\.qq\.com\//, "https://mp.weixin.qq.com/");
+}
+
+const kinds: Record<string, string> = {
+  1: "text", 2: "image", 3: "voice", 4: "video", 5: "link", 8: "file", 17: "forward",
+};
+const labels: Record<string, string> = {
+  image: "[图片]", video: "[视频]", voice: "[语音]", file: "[文件]", link: "[链接]", forward: "[合并转发]",
+};
+
+function forwarded(xml: string, result: AppMessageResult): ForwardItem[] {
+  let remaining = 200;
+  const summaries = result.appDescription?.split("\n") || [];
+  function children(raw: string, depth: number): ForwardItem[] {
+    const items: ForwardItem[] = [];
+    if (!raw.includes("<dataitem") && raw.includes("&lt;dataitem")) {
+      raw = raw.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+    }
+    // Pair outer tags first. Child fields must never become the parent's sender or description.
+    let level = 0, start = 0, kind = "";
+    for (const tag of raw.matchAll(/<\/?dataitem\b[^>]*>/g)) {
+      if (!tag[0].startsWith("</")) {
+        if (level++ === 0) {
+          if (!remaining || depth > 6) {
+            result.truncated = true;
+            break;
+          }
+          remaining--;
+          start = tag.index! + tag[0].length;
+          kind = kinds[tag[0].match(/\bdatatype=["'](\d+)["']/)?.[1] || ""] || "other";
+        }
+        continue;
+      }
+      if (!level || --level) continue;
+      const block = raw.slice(start, tag.index);
+      const nested = block.search(/<(?:recordxml|recorditem|datalist|dataitem)\b/);
+      const own = nested < 0 ? block : block.slice(0, nested);
+      const title = field(own, "datatitle") || field(own, "filename") || field(own, "fileName");
+      if (kind === "link" && (field(own, "datafmt") || field(own, "filename"))) kind = "file";
+      const summary = depth === 1 && summaries[items.length]?.replace(/^[^:]+:\s*/, "");
+      const item: ForwardItem = {
+        sender: field(own, "sourcename"),
+        time: field(own, "sourcetime").replace(/&#x20;/g, " ").replace(/&#x0A;/g, ""),
+        kind,
+        content: field(own, "datadesc") || title || summary || labels[kind] || "[消息]",
+      };
+      if (kind === "file" && title) item.fileName = title;
+      if (nested >= 0) {
+        const subtree = children(block.slice(nested), depth + 1);
+        if (subtree.length) item.children = subtree;
+      }
+      items.push(item);
+    }
+    return items;
+  }
+  return children(xml, 1);
+}
+
+export function extractAppMessage(raw: string, workbench = false): AppMessageResult {
+  const referMatch = raw.match(/<refermsg\b[^>]*>([\s\S]*?)<\/refermsg>/);
+  if (workbench) raw = raw.replace(/<refermsg\b[^>]*>[\s\S]*?(?:<\/refermsg>|$)/g, "");
   const result: AppMessageResult = { content: raw };
 
   const typeMatch = raw.match(/<type>(\d+)<\/type>/);
   result.appType = typeMatch ? Number(typeMatch[1]) : undefined;
 
-  const titleMatch = raw.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/);
-  if (!titleMatch) return result;
-  const title = titleMatch[1];
-
-  const urlMatch = raw.match(/<url>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/url>/);
-  if (urlMatch) {
-    result.appUrl = decodeURIComponent(urlMatch[1]).replace(/&amp;/g, "&");
-    if (result.appUrl.startsWith("http://mp.weixin.qq.com")) {
-      result.appUrl = result.appUrl.replace("http://", "https://");
-    }
+  if (!raw.includes("<title>") && result.appType !== 19) {
+    if (workbench) result.content = "[消息]";
+    return result;
   }
+  const title = field(raw, "title");
+  result.appTitle = title;
+  if (result.appType === 6) {
+    const size = field(raw, "totallen");
+    const md5 = field(raw, "md5");
+    result.file = { name: result.appTitle, size: /^\d+$/.test(size) ? Number(size) : undefined,
+      md5: /^[0-9a-f]{32}$/i.test(md5) ? md5 : undefined };
+  }
+
+  result.appUrl = articleUrl(field(raw, "url")) || undefined;
 
   const thumbMatch = raw.match(/<thumburl>(?:<!\[CDATA\[)?(https?:\/\/[^\s<\]]+)/);
   const coverMatch = raw.match(/<cover>(?:<!\[CDATA\[)?(https?:\/\/[^\s<\]]+)/);
   result.appThumbUrl = thumbMatch?.[1] || coverMatch?.[1] || undefined;
 
-  const authorMatch = raw.match(/<sourcename>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/sourcename>/)
-    || raw.match(/<fromusername>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/fromusername>/);
-  if (authorMatch) result.appAuthor = authorMatch[1].trim();
+  result.appAuthor = field(raw, "sourcename") || field(raw, "author") || field(raw, "fromusername") || undefined;
 
   const descForArticle = raw.match(/<des>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/des>/);
   if (descForArticle && descForArticle[1].trim()) {
@@ -391,15 +482,14 @@ export function extractAppMessage(raw: string): AppMessageResult {
       .replace(/&amp;#x20;/g, " ").replace(/&amp;#x0A;/g, "\n").replace(/&#x20;/g, " ").replace(/&#x0A;/g, "\n");
   }
 
-  const referMatch = raw.match(/<refermsg>([\s\S]*?)<\/refermsg>/);
   if (referMatch) {
     const refBlock = referMatch[1];
     const refContentMatch = refBlock.match(/<content>([\s\S]*?)<\/content>/);
     const refSenderMatch = refBlock.match(/<displayname>([\s\S]*?)<\/displayname>/);
-    const refSeqMatch = refBlock.match(/<svrid>(\d+)<\/svrid>/);
-    result.referContent = refContentMatch ? refContentMatch[1].trim() : "";
-    result.referSender = refSenderMatch ? refSenderMatch[1].trim() : "";
-    result.referSeq = refSeqMatch ? Number(refSeqMatch[1]) : undefined;
+    const refSeqMatch = refBlock.match(/<svrid>\s*(?:<!\[CDATA\[)?([1-9]\d*)(?:\]\]>)?\s*<\/svrid>/);
+    result.referContent = !workbench && refContentMatch ? refContentMatch[1].trim() : "";
+    result.referSender = !workbench && refSenderMatch ? refSenderMatch[1].trim() : "";
+    result.referSeq = refSeqMatch?.[1];
   }
 
   if (result.appType === 57) {
@@ -413,78 +503,35 @@ export function extractAppMessage(raw: string): AppMessageResult {
   }
 
   if (result.appType === 19) {
-    const desMatch = raw.match(/<des>([\s\S]*?)<\/des>/);
-    const desLines: string[] = desMatch
-      ? desMatch[1].replace(/&amp;#x20;/g, " ").replace(/&amp;#x0A;/g, "\n").split("\n").map(s => s.trim()).filter(Boolean)
-      : [];
-
-    const parseDataItem = (block: string, idx: number): string => {
-      const nameMatch = block.match(/<sourcename>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/sourcename>/);
-      const timeMatch = block.match(/<sourcetime>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/sourcetime>/);
-      const descMatch = block.match(/<datadesc>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/datadesc>/);
-      const typeMatch = block.match(/datatype="(\d+)"/);
-      const name = nameMatch ? nameMatch[1].trim() : "";
-      let time = timeMatch ? timeMatch[1].trim() : "";
-      time = time.replace(/&#x20;/g, " ").replace(/&#x0A;/g, "");
-      const dt = typeMatch?.[1];
-      let desc: string;
-      if (descMatch && descMatch[1].trim()) {
-        desc = descMatch[1].trim();
-      } else if (desLines[idx]) {
-        desc = desLines[idx].replace(/^[^:]+:\s*/, "");
-      } else {
-        desc = dt === "2" ? "[图片]" : dt === "3" ? "[视频]" : dt === "4" ? "[视频]" : dt === "5" ? "[文件]" : "[消息]";
-      }
-      return `${name}${time ? ` (${time})` : ""}: ${desc}`;
-    };
-
-    const recordMatch = raw.match(/<recorditem><!\[CDATA\[([\s\S]*?)\]\]><\/recorditem>/);
-    if (recordMatch) {
-      const recordXml = recordMatch[1];
-      const dataItems = recordXml.match(/<dataitem[\s\S]*?<\/dataitem>/g);
-      if (dataItems && dataItems.length > 0) {
-        result.content = `[合并转发] ${title} (${dataItems.length}条)`;
-        result.subMessages = dataItems.map((block, idx) => parseDataItem(block, idx));
-        return result;
-      }
-    }
-    const dataListMatch = raw.match(/<datalist\s+count="(\d+)">([\s\S]*?)<\/datalist>/);
-    if (dataListMatch) {
-      const count = Number(dataListMatch[1]);
-      const dataItems = dataListMatch[2].match(/<dataitem[\s\S]*?<\/dataitem>/g);
-      if (dataItems && dataItems.length > 0) {
-        result.content = `[合并转发] ${title} (${count}条)`;
-        result.subMessages = dataItems.map((block, idx) => parseDataItem(block, idx));
-        return result;
-      }
-    }
+    const items = forwarded(raw, result);
+    result.forwardTree = items;
+    result.content = `[合并转发] ${title} (${items.length}条)`;
+    result.subMessages = items.map(item =>
+      `${item.sender}${item.time ? " (" + item.time + ")" : ""}: ${item.content}`);
+    return result;
   }
 
-  const appInfoMatch = raw.match(/<appinfo>[\s\S]*?<title>([\s\S]*?)<\/title>[\s\S]*?<\/appinfo>/);
-  const subAppmsgs = raw.match(/<appmsg[\s\S]*?<\/appmsg>/g);
-  if (appInfoMatch && subAppmsgs && subAppmsgs.length > 1) {
-    const articles: import("./models.js").AppArticle[] = subAppmsgs.slice(0, 10).map((block) => {
-      const tMatch = block.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/);
-      const dMatch = block.match(/<des>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/des>/);
-      const uMatch = block.match(/<url>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/url>/);
-      const thMatch = block.match(/<thumburl>(?:<!\[CDATA\[)?(https?:\/\/[^\s<\]]+)/);
-      return {
-        title: tMatch ? tMatch[1].trim() : "...",
-        description: dMatch ? dMatch[1].trim() : undefined,
-        url: uMatch ? decodeURIComponent(uMatch[1]).replace(/&amp;/g, "&") : undefined,
-        thumbUrl: thMatch?.[1],
-      };
-    });
-    const header = appInfoMatch[1].trim();
+  const reader = field(raw, "mmreader");
+  const subAppmsgs = reader ? reader.match(/<item\b[^>]*>[\s\S]*?<\/item>/g)
+                            : raw.match(/<appmsg\b[^>]*>[\s\S]*?<\/appmsg>/g);
+  if (subAppmsgs && (reader || subAppmsgs.length > 1)) {
+    if (subAppmsgs.length > 10) result.truncated = true;
+    const account = field(field(raw, "appinfo"), "title") || field(reader, "name");
+    const articles = subAppmsgs.slice(0, 10).map(block => ({
+      title: field(block, "title") || "...",
+      description: field(block, "des") || field(block, "digest"),
+      url: articleUrl(field(block, "url")),
+      author: field(block, "author") || field(block, "sourcename") || account,
+      thumbUrl: field(block, "thumburl").match(/^https?:\/\/[^\s<\]]+/)?.[0],
+    }));
+    const header = account || "公众号";
     result.content = `[合并转发] ${header} (${subAppmsgs.length}条)\n${articles.map((a, i) => `${i + 1}. ${a.title}`).join("\n")}`;
     result.subMessages = articles.map((a, i) => `${i + 1}. ${a.title}`);
     result.appArticles = articles;
     return result;
   }
 
-  const descMatch = raw.match(/<des>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/des>/);
-  const desc = descMatch && descMatch[1] ? descMatch[1].trim()
-    .replace(/&amp;#x20;/g, " ").replace(/&amp;#x0A;/g, "\n").replace(/&#x20;/g, " ").replace(/&#x0A;/g, "\n") : "";
+  const desc = result.appDescription || "";
 
   const typeLabels: Record<number, string> = {
     5: "", 6: "[文件]", 8: "[动画表情]", 17: "[实时位置]",

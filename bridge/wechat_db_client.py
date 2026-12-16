@@ -5,27 +5,34 @@ incremental sync puller, chat statistics fetcher, and AI Agent MCP config helper
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from .http_client import NoRedirect as _NoRedirect, local_opener, port_in_use
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from .agents.detector import detect_wechat_environment
-from .config import BUNDLES_DIR, DATA_DIR, LOGS_DIR, ensure_data_dirs
+from .config import BUNDLES_DIR, DATA_DIR, LOGS_DIR
+from .json_files import read_object, write_json
 from .parser import ParsedBundle, build_bundle
 from .storage import InboxStore
 
 WATERMARKS_PATH = DATA_DIR / "wechat_db_watermarks.json"
 DEFAULT_WECHAT_CLI_PORT = 5200
+DEFAULT_WECHAT_URL = f"http://127.0.0.1:{DEFAULT_WECHAT_CLI_PORT}"
+WECHAT_CLI_LOCATION_PATH = DATA_DIR / "wechat_cli_location.json"
+_LOCAL_URL = re.compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?", re.I)
 
 
 @dataclass
@@ -63,7 +70,7 @@ def _read_xwechat_ini_roots() -> list[Path]:
                 p = Path(raw)
                 if p.exists() and p not in roots:
                     roots.append(p)
-        except Exception:
+        except (OSError, ValueError):
             continue
     return roots
 
@@ -174,11 +181,43 @@ def find_node_executable() -> str:
         Path("/opt/homebrew/bin/node"),
         Path("/usr/local/bin/node"),
         Path("C:/Program Files/nodejs/node.exe"),
+        Path("C:/Program Files (x86)/nodejs/node.exe"),
         Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "nodejs" / "node.exe",
     ):
         if cand.is_file():
             return str(cand)
     return ""
+
+
+def _bundled_cli(project_root):
+    return (project_root or Path(__file__).resolve().parent.parent) / "third_party" / "wechat-cli"
+
+
+def resolve_wechat_cli_dir(project_root: Path | None = None, *, configured_dir: str = "",
+                           location_path: Path | None = None, remember: bool = True) -> Path | None:
+    def built(value):
+        if isinstance(value, (str, Path)) and str(value).strip():
+            try:
+                path = Path(value).resolve()
+                if path.is_dir() and (path / "dist" / "index.js").is_file():
+                    return path
+            except (OSError, RuntimeError, ValueError):
+                return None
+
+    override = built(configured_dir) or built(os.getenv("WECHAT_CLI_DIR"))
+    if override:
+        return override
+    bundled = built(_bundled_cli(project_root))
+    location = location_path or WECHAT_CLI_LOCATION_PATH
+    try:
+        saved = read_object(location)
+        if not bundled:
+            return built(saved.get("cli_dir"))
+        if remember and not getattr(sys, "frozen", False) and saved.get("cli_dir") != str(bundled):
+            write_json(location, dict(saved, cli_dir=str(bundled)), settings=True)
+    except (OSError, ValueError, RecursionError) as exc:
+        logging.warning("wechat-cli 位置记录不可用 (%s)", type(exc).__name__)
+    return bundled
 
 
 def _parse_env_file(path: Path) -> dict[str, str]:
@@ -202,13 +241,218 @@ def _write_env_file(path: Path, values: dict[str, str]) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def workbench_version(status):
+    version = status.get("workbenchVersion")
+    minimum = status.get("workbenchMinVersion", 4)
+    return version if type(version) is int and type(minimum) is int and minimum <= min(version, 5) else 0
+
+
+_CONNECTION_MESSAGES = {
+    "dir_not_found": ("目录不可用", "请选择安全的本机普通目录。", "请检查明文库和附件目录，不能使用链接、网络或工作台目录。"),
+    "snapshot_changed": ("快照已变化", "读取期间快照发生变化。", "请在快照稳定后重试。"),
+    "cli_not_found": ("未找到外部微信只读服务", "本机未找到已构建的外部 HTTP 服务。",
+                      "可在向导中选择内置只读组件或导入微信记录。"),
+    "bundled_unavailable": ("随包 wechat-cli 不可用", "未能启动只读组件。", "请修复安装或切换到内置 Python 引擎。"),
+    "bundled_query_failed": ("随包 wechat-cli 读取失败", "快照查询未完成。", "请检查快照格式或切换到内置 Python 引擎。"),
+    "node_missing": ("缺少 Node.js", "已找到 wechat-cli，但无法找到 Node.js。", "安装 Node.js 并加入 PATH 后重启。"),
+    "service_offline": ("微信服务未就绪", "本机只读服务未启动或尚未就绪。", "检查服务地址，启动 wechat-cli 后重试。"),
+    "port_occupied": ("微信服务端口异常", "本机端口已连接，但响应不符合 wechat-cli 接口。",
+                      "检查端口占用、服务版本和访问设置后重试。"),
+    "db_not_decrypted": ("微信数据库未就绪", "服务已运行，但没有可读取的已解密数据库。",
+                         "请准备获授权的只读数据库副本，或使用「微信导出导入」。"),
+    "wechat_not_running": ("无法取得微信数据库密钥", "未找到正在运行的微信进程，或未能读取只读密钥。",
+                           "请先登录并保持 PC 微信 4.x 运行，再点击检测连接；工作台不会修改或发送消息。"),
+    "decrypt_failed": ("微信数据库只读解密未完成", "未能从本机微信数据库生成完整的私有只读副本。",
+                       "请确认微信已登录且数据目录属于当前账号，稍后重试。"),
+    "live_query_failed": ("本机微信只读组件执行失败", "只读解密组件未能完成本次请求。",
+                          "请检查安装完整性，或改用明文快照、外部只读服务。"),
+    "account_unknown": ("无法识别微信账号", "服务未提供可确认的当前账号，或账号已发生变化。",
+                        "请确认微信登录和数据库所属账号，重新读取目录。"),
+    "ready": ("微信服务已连接", "服务和只读数据库已就绪。", "请核对当前账号的采集范围。"),
+    "ready_empty_selection": ("已连接，尚未选择会话", "当前启用 0 个会话，默认不采集。",
+                              "勾选需要的会话后点击「保存采集范围」。"),
+}
+
+
+def connection_state(state, **fields):
+    title, detail, hint = _CONNECTION_MESSAGES[state]
+    return dict(fields, code=state, title=title, detail=detail, action_hint=hint, can_import=True)
+
+
+class WeChatConnectionError(ValueError):
+    def __init__(self, diagnosis):
+        self.diagnosis = diagnosis
+        super().__init__(diagnosis["detail"])
+
+
+def status_code(status):
+    from .providers import wechat_account
+
+    if not isinstance(status, dict) or type(status.get("hasData")) is not bool:
+        return "port_occupied"
+    try:
+        if not status["hasData"] or int(status.get("dbCount") or 0) <= 0:
+            return "db_not_decrypted"
+    except (TypeError, ValueError, OverflowError):
+        return "port_occupied"
+    try:
+        wechat_account(status)
+    except ValueError:
+        return "account_unknown"
+    return "ready"
+
+
+SNAPSHOT_MODES = ("native", "bundled", "live")
+
+
+def native_mode(cfg):
+    """Both local snapshot readers bypass HTTP service discovery and startup."""
+    mode = cfg.get("wechat_reader_mode") or "auto"
+    if mode not in ("auto", "http", *SNAPSHOT_MODES):
+        raise ValueError("微信读取模式无效")
+    return mode in SNAPSHOT_MODES or (mode == "auto" and bool(str(cfg.get("wechat_data_dir") or "").strip()))
+
+
+def valid_local_url(url):
+    try:
+        return bool(_LOCAL_URL.fullmatch(url) and urllib.parse.urlsplit(url).port != 0)
+    except ValueError:
+        return False
+
+
+_AUTH_FIELDS = ("wechat_db_auth_token", "wechat_db_token", "wechat_auth_token", "auth_token")
+
+
+def reader_settings(worker_cfg, bridge_cfg=None):
+    """Use the same endpoint and matching credentials for discovery and pulls."""
+    bridge = getattr(bridge_cfg, "data", bridge_cfg)
+    bridge = bridge if isinstance(bridge, dict) else {}
+    cfg = {**bridge, **worker_cfg}
+    bridge_url = str(bridge.get("wechat_db_url") or bridge.get("wechat_url")
+                     or f"http://127.0.0.1:{cfg.get('wechat_db_port') or DEFAULT_WECHAT_CLI_PORT}").rstrip("/")
+    url = str(worker_cfg.get("wechat_db_url") or worker_cfg.get("wechat_url") or bridge_url).rstrip("/")
+    if url != bridge_url or any(key in worker_cfg for key in _AUTH_FIELDS):
+        for key in _AUTH_FIELDS:
+            if key not in worker_cfg:
+                cfg.pop(key, None)
+    cfg["wechat_db_url"] = url
+    return cfg
+
+
+def open_wechat_reader(worker_cfg=None, bridge_cfg=None, *, base_url="", http_client=None):
+    if worker_cfg is None:
+        from .auto_todo_worker import read_worker_config
+        worker_cfg = read_worker_config()
+    cfg = reader_settings(worker_cfg, bridge_cfg)
+    if native_mode(cfg):
+        from .wechat_sqlite_reader import NativeWeChatReader
+        mode = cfg.get("wechat_reader_mode") or "native"
+        if mode == "live":
+            from .wechat_live import LiveWeChatReader
+            return LiveWeChatReader(cfg.get("wechat_data_dir"), self_wxid=cfg.get("wechat_self_wxid"),
+                                    media_dir=cfg.get("wechat_media_dir"))
+        reader = NativeWeChatReader
+        if mode == "bundled":
+            from .wechat_cli_reader import BundledWeChatReader
+            reader = BundledWeChatReader
+        return reader(cfg.get("wechat_data_dir"), self_wxid=cfg.get("wechat_self_wxid"),
+                      media_dir=cfg.get("wechat_media_dir"))
+    configured_url = cfg["wechat_db_url"]
+    url = (base_url or configured_url).rstrip("/")
+    token = next((cfg[key] for key in _AUTH_FIELDS if cfg.get(key)), "") if url == configured_url else ""
+    if not token and valid_local_url(url):
+        directory = resolve_wechat_cli_dir(configured_dir=cfg.get("wechat_cli_dir", ""), remember=False)
+        if isinstance(directory, Path):
+            env = _parse_env_file(directory / ".env")
+            if str(urllib.parse.urlsplit(url).port) == env.get("PORT", str(DEFAULT_WECHAT_CLI_PORT)):
+                token = env.get("AUTH_TOKEN", "")
+    return (http_client or WeChatDBClient)(base_url=url, auth_token=token)
+
+
+def diagnose_wechat_connection(base_url="", cli_dir="", *, timeout=1.5, worker_cfg=None, data_dir=None,
+                               reader_mode=None, self_wxid=None, media_dir=None):
+    """Return only fixed messages, counts and locally generated timestamps."""
+    if worker_cfg is None and not base_url and data_dir is None and reader_mode is None:
+        from .auto_todo_worker import read_worker_config
+        worker_cfg = read_worker_config()
+    cfg = dict(worker_cfg or {})
+    for key, value in (("data_dir", data_dir), ("reader_mode", reader_mode), ("self_wxid", self_wxid),
+                       ("media_dir", media_dir), ("cli_dir", cli_dir or None)):
+        if value is not None:
+            cfg["wechat_" + key] = value
+    if native_mode(cfg):
+        from .wechat_sqlite_reader import SnapshotError
+        mode = cfg.get("wechat_reader_mode") or "native"
+        bundled = mode == "bundled"
+        live = mode == "live"
+        fields = dict(reader_mode="live" if live else "bundled" if bundled else "native",
+                      has_cli=False, has_node=False, service_reachable=False,
+                      snapshot_updated_at="", db_count=0, account_known=False)
+        try:
+            status = open_wechat_reader(cfg).get_status(timeout=timeout)
+        except SnapshotError as exc:
+            code = exc.code
+        except (OSError, ValueError, sqlite3.Error, OverflowError):
+            code = "db_not_decrypted"
+        else:
+            code = status_code(status)
+            fields.update(service_reachable=True, has_node=bundled or live, has_cli=bundled or live,
+                          snapshot_updated_at=status["snapshotMtime"],
+                          db_count=status["dbCount"], account_known=code == "ready", needs_restart=False)
+        report = connection_state(code, **fields)
+        if code == "ready":
+            title = ("随包微信组件 · 自动读取并解密已就绪" if live else
+                     "随包 wechat-cli · 已就绪" if bundled else "内置微信只读引擎 · 已就绪")
+            report.update(title=title, detail="已连接本机只读快照。" if not live else
+                          "已从本机微信生成私有只读副本，原始数据库未修改。")
+        elif code == "account_unknown":
+            report.update(action_hint="请在向导中确认明文库所属的账号标识，检查是否与快照匹配。")
+        elif code == "db_not_decrypted":
+            report.update(detail="目录中没有可安全读取的明文 SQLite 快照。")
+        return report
+    has_cli = resolve_wechat_cli_dir(configured_dir=cli_dir, remember=False) is not None
+    has_node = bool(find_node_executable())
+    fields = dict(has_cli=has_cli, has_node=has_node, service_reachable=False, reader_mode="http",
+                  snapshot_updated_at="", db_count=0, account_known=False)
+    url = str(base_url or cfg.get("wechat_db_url") or cfg.get("wechat_url") or DEFAULT_WECHAT_URL).rstrip("/")
+    if not valid_local_url(url):
+        return connection_state("port_occupied", **fields)
+    try:
+        client = open_wechat_reader(cfg, base_url=url)
+        if client.is_alive(timeout=timeout):
+            status = client.get_status(timeout=timeout)
+            code = status_code(status)
+            fields["service_reachable"] = code != "port_occupied"
+            if code in ("ready", "account_unknown"):
+                fields.update(account_known=code == "ready", db_count=int(status["dbCount"]),
+                              needs_restart=workbench_version(status) < 4)
+            return connection_state(code, **fields)
+        parsed = urllib.parse.urlsplit(url)
+        if port_in_use(parsed.port or (443 if parsed.scheme == "https" else 80), parsed.hostname):
+            return connection_state("port_occupied", **fields)
+    except Exception:
+        return connection_state("port_occupied", **fields)
+    code = "cli_not_found" if not has_cli else "node_missing" if not has_node else "service_offline"
+    return connection_state(code, **fields)
+
+
 class WeChatDBClient:
     """HTTP client talking to local wechat-cli Web API (bypasses system VPN/HTTP proxies)."""
 
-    def __init__(self, base_url: str = f"http://127.0.0.1:{DEFAULT_WECHAT_CLI_PORT}", auth_token: str = "") -> None:
+    def __init__(self, base_url: str = DEFAULT_WECHAT_URL, auth_token: str = "") -> None:
         self.base_url = base_url.rstrip("/")
         self.auth_token = auth_token.strip()
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._rich_media = False
+        self._opener = local_opener(_NoRedirect())
+
+    def _local_url(self, method: str, path: str) -> str:
+        if not _LOCAL_URL.fullmatch(self.base_url):
+            raise PermissionError("仅允许访问本机 wechat-cli")
+        reads = {"/api/health", "/api/status", "/api/sessions", "/api/messages", "/api/search",
+                 "/api/stats", "/api/chat-stats", "/api/year-report", "/api/export"}
+        if not (method == "GET" and path in reads or (method, path) == ("POST", "/api/refresh")):
+            raise PermissionError("仅允许读取或刷新本机微信数据")
+        return self.base_url + path
 
     def _headers(self, json_body: bool = False) -> dict[str, str]:
         h: dict[str, str] = {"Accept": "application/json"}
@@ -227,7 +471,7 @@ class WeChatDBClient:
         body: dict[str, Any] | None = None,
         timeout: float = 15.0,
     ) -> Any:
-        url = f"{self.base_url}{path}"
+        url = self._local_url(method, path)
         if params:
             cleaned = {k: str(v) for k, v in params.items() if v is not None and v != ""}
             if cleaned:
@@ -236,14 +480,17 @@ class WeChatDBClient:
         req = urllib.request.Request(url, data=data, method=method, headers=self._headers(body is not None))
         try:
             with self._opener.open(req, timeout=timeout) as resp:
+                status = getattr(resp, "status", None)
+                if path in ("/api/health", "/api/status") and isinstance(status, int) and status != 200:
+                    raise ValueError("服务响应状态异常")
                 raw = resp.read().decode("utf-8", errors="replace")
                 return json.loads(raw) if raw.strip() else {}
         except urllib.error.HTTPError as exc:
             err_body = ""
             try:
                 err_body = exc.read().decode("utf-8", errors="replace")
-            except Exception:
-                pass
+            except (OSError, ValueError):
+                err_body = ""
             raise RuntimeError(f"HTTP {exc.code} {path}: {err_body or exc.reason}") from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"无法连接本地 wechat-cli 服务 ({self.base_url}): {exc.reason}") from exc
@@ -255,7 +502,7 @@ class WeChatDBClient:
         params: dict[str, Any] | None = None,
         timeout: float = 30.0,
     ) -> str:
-        url = f"{self.base_url}{path}"
+        url = self._local_url("GET", path)
         if params:
             cleaned = {k: str(v) for k, v in params.items() if v is not None and v != ""}
             if cleaned:
@@ -272,31 +519,15 @@ class WeChatDBClient:
             return False
 
     def get_status(self, timeout: float = 5.0) -> dict[str, Any]:
+        self._rich_media = False
         data = self._request_json("GET", "/api/status", timeout=timeout)
-        return data if isinstance(data, dict) else {}
-
-    def save_config(
-        self,
-        *,
-        wechat_db_src_path: str = "",
-        wechat_path: str = "",
-        self_wxid: str = "",
-    ) -> dict[str, Any]:
-        payload: dict[str, Any] = {}
-        if wechat_db_src_path:
-            payload["wechatDbSrcPath"] = wechat_db_src_path
-        if wechat_path:
-            payload["wechatPath"] = wechat_path
-        if self_wxid:
-            payload["selfWxid"] = self_wxid
-        return self._request_json("POST", "/api/save-config", body=payload, timeout=10.0)
-
-    def extract_key(self, timeout: float = 180.0) -> dict[str, Any]:
-        return self._request_json("POST", "/api/extract-key", body={}, timeout=timeout)
-
-    def decrypt(self, src_path: str = "", timeout: float = 300.0) -> dict[str, Any]:
-        body = {"src_path": src_path} if src_path else {}
-        return self._request_json("POST", "/api/decrypt", body=body, timeout=timeout)
+        status = data if isinstance(data, dict) else {}
+        caps = status.get("workbenchCapabilities", {})
+        self._rich_media = workbench_version(status) >= 5 and (
+            isinstance(caps, dict) and caps.get("richMedia") is True
+            or isinstance(caps, list) and "richMedia" in caps
+        )
+        return status
 
     def refresh(self, timeout: float = 180.0) -> dict[str, Any]:
         return self._request_json("POST", "/api/refresh", body={}, timeout=timeout)
@@ -305,10 +536,12 @@ class WeChatDBClient:
         data = self._request_json(
             "GET",
             "/api/sessions",
-            params={"keyword": keyword, "limit": limit, "offset": offset},
+            params={"keyword": keyword, "limit": limit, "offset": offset,"directory_only":1},
             timeout=15.0,
         )
-        return data if isinstance(data, list) else []
+        if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
+            raise ValueError("wechat-cli 返回无效数据")
+        return data
 
     def get_messages(
         self,
@@ -323,10 +556,13 @@ class WeChatDBClient:
     ) -> list[dict[str, Any]]:
         params: dict[str, Any] = {
             "talker_id": talker_id,
+            "workbench": 1,
             "limit": limit,
             "offset": offset,
             "reverse": "true" if reverse else "false",
         }
+        if self._rich_media:
+            params["payload_version"] = 2
         if keyword:
             params["keyword"] = keyword
         if start_time is not None:
@@ -334,7 +570,9 @@ class WeChatDBClient:
         if end_time is not None:
             params["end_time"] = int(end_time)
         data = self._request_json("GET", "/api/messages", params=params, timeout=20.0)
-        return data if isinstance(data, list) else []
+        if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
+            raise ValueError("wechat-cli 返回无效数据")
+        return data
 
     def search_messages(
         self,
@@ -376,17 +614,13 @@ class WeChatDBClient:
 class WeChatCLIService:
     """Lifecycle manager for the bundled Node.js wechat-cli local server."""
 
-    def __init__(self, project_root: Path, port: int = DEFAULT_WECHAT_CLI_PORT) -> None:
-        self.project_root = project_root
-        self.cli_dir = project_root / "third_party" / "wechat-cli"
+    def __init__(self, project_root: Path | None = None, port: int = DEFAULT_WECHAT_CLI_PORT,
+                 *, cli_dir: Path | None = None) -> None:
+        self.cli_dir = cli_dir or resolve_wechat_cli_dir(project_root) or _bundled_cli(project_root)
         self.dist_entry = self.cli_dir / "dist" / "index.js"
         self.port = int(port)
+        self.base_url = f"http://127.0.0.1:{self.port}"
         self._proc: subprocess.Popen[Any] | None = None
-        self._log_fh: Any = None
-
-    @property
-    def base_url(self) -> str:
-        return f"http://127.0.0.1:{self.port}"
 
     def is_built(self) -> bool:
         return self.dist_entry.is_file()
@@ -415,102 +649,45 @@ class WeChatCLIService:
         _write_env_file(env_path, current)
         return env_path
 
-    def _cleanup_hung_port_listener(self) -> list[int]:
-        """Terminate any hung `wechat-cli ... web` node process still holding `self.port`."""
-        if os.name != "nt":
-            return []
-        killed: list[int] = []
-        try:
-            ns = subprocess.check_output(
-                ["netstat", "-ano"],
-                text=True,
-                encoding="utf-8",
-                errors="ignore",
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                timeout=4,
-            )
-            port_pids: set[int] = set()
-            needle = f":{self.port}"
-            for line in ns.splitlines():
-                parts = line.split()
-                if len(parts) >= 5 and parts[0].upper() == "TCP" and parts[3].upper() == "LISTENING":
-                    if parts[1].endswith(needle) and parts[4].isdigit():
-                        port_pids.add(int(parts[4]))
-            if not port_pids:
-                return []
-            pid_filter = " OR ".join(f"ProcessId={pid}" for pid in sorted(port_pids))
-            ps = (
-                f"Get-CimInstance Win32_Process -Filter \"{pid_filter}\" | "
-                "Where-Object { $_.Name -match '^node\\.exe$' -and $_.CommandLine -match 'wechat-cli.*\\bweb\\b' } | "
-                "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Write-Output $_.ProcessId }"
-            )
-            out = subprocess.check_output(
-                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
-                text=True,
-                encoding="utf-8",
-                errors="ignore",
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                timeout=6,
-            )
-            for ln in out.splitlines():
-                if ln.strip().isdigit():
-                    killed.append(int(ln.strip()))
-            if killed:
-                time.sleep(0.45)
-        except Exception:
-            return killed
-        return killed
-
-    def start(self, wait_ready_sec: float = 7.0) -> tuple[bool, str]:
+    def start(self, wait_ready_sec: float = 7.0, *, detach: bool = False) -> tuple[bool, str]:
+        cli = open_wechat_reader({"wechat_reader_mode": "http", "wechat_cli_dir": str(self.cli_dir)},
+                                 base_url=self.base_url)
+        if cli.is_alive(timeout=0.4):
+            return True, "本地直连服务已在运行"
+        host = "::1" if urllib.parse.urlsplit(self.base_url).hostname == "::1" else "127.0.0.1"
+        if port_in_use(self.port, host):
+            return False, f"端口 {self.port} 已被本机其他程序占用，无法启动 wechat-cli"
+        if self.base_url.lower().startswith("https:"):
+            return False, "本地 wechat-cli 仅支持以 HTTP 启动"
         if not self.is_built():
-            return False, f"未找到编译产物：{self.dist_entry}（请先在 third_party/wechat-cli 运行 npm install && npm run build）"
-
-        cli = self.client()
-        if cli.is_alive(timeout=1.2):
-            return True, f"本地直连服务已在运行 ({self.base_url})"
-
-        node_exe = find_node_executable()
-        if not node_exe:
+            return False, "未找到已构建的 wechat-cli，请检查目录配置"
+        node = find_node_executable()
+        if not node:
             return False, "未找到 Node.js，请确认已安装 Node.js >= 18。"
-
-        # Clear any deadlocked/hung wechat-cli web process holding this port before relaunching
-        self._cleanup_hung_port_listener()
-
-        self.ensure_env_file()
-        ensure_data_dirs()
-        log_path = LOGS_DIR / "wechat_cli.log"
-
-        env = os.environ.copy()
-        env["PORT"] = str(self.port)
-        env["HOST"] = "127.0.0.1"
-
-        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if detach:
+            flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         try:
-            self._close_log()
-            self._log_fh = open(log_path, "a", encoding="utf-8")
-            self._proc = subprocess.Popen(
-                [node_exe, str(self.dist_entry), "web"],
-                cwd=str(self.cli_dir),
-                env=env,
-                stdout=self._log_fh,
-                stderr=subprocess.STDOUT,
-                creationflags=creation_flags,
-            )
-        except Exception as exc:
-            self._close_log()
-            return False, f"启动 wechat-cli 失败: {exc}"
-
+            LOGS_DIR.mkdir(parents=True, exist_ok=True)
+            with (LOGS_DIR / "wechat_cli.log").open("a", encoding="utf-8") as log:
+                self._proc = subprocess.Popen(
+                    [node, str(self.dist_entry), "web"], cwd=str(self.cli_dir),
+                    env=dict(os.environ, HOST=host, PORT=str(self.port)),
+                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                    close_fds=True, creationflags=flags,
+                )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return False, f"启动 wechat-cli 失败 ({type(exc).__name__})"
+        if wait_ready_sec <= 0:
+            return True, "已请求启动 wechat-cli"
         deadline = time.monotonic() + wait_ready_sec
-        while time.monotonic() < deadline:
-            if cli.is_alive(timeout=0.8):
-                return True, f"本地直连服务已启动 ({self.base_url})"
+        while (left := deadline - time.monotonic()) > 0:
+            if cli.is_alive(timeout=min(0.8, left)):
+                return True, "本地直连服务已启动"
             if self._proc.poll() is not None:
-                code = self._proc.returncode
-                self._proc = None
-                return False, f"wechat-cli 提前退出 (exit={code})，请查看日志 {log_path}"
-            time.sleep(0.25)
-
-        return False, f"等待 wechat-cli 启动超时，请查看日志 {log_path}"
+                return False, f"wechat-cli 提前退出 (exit={self._proc.returncode})，请查看 wechat_cli.log"
+            time.sleep(min(0.25, max(0, deadline - time.monotonic())))
+        return False, "等待 wechat-cli 启动超时，请查看 wechat_cli.log"
 
     def stop(self) -> None:
         if self._proc is not None:
@@ -521,18 +698,28 @@ class WeChatCLIService:
                         self._proc.wait(timeout=3.0)
                     except subprocess.TimeoutExpired:
                         self._proc.kill()
-            except Exception:
+            except (OSError, subprocess.SubprocessError):
                 pass
             self._proc = None
-        self._close_log()
 
-    def _close_log(self) -> None:
-        if self._log_fh is not None:
-            try:
-                self._log_fh.close()
-            except Exception:
-                pass
-            self._log_fh = None
+
+def ensure_wechat_cli_service(*, base_url: str = "", project_root: Path | None = None,
+                              cli_dir: str = "", wait_ready_sec: float = 0.0,
+                              detach: bool = False) -> tuple[bool, str]:
+    url = (base_url or DEFAULT_WECHAT_URL).rstrip("/")
+    if not _LOCAL_URL.fullmatch(url):
+        return False, "仅允许访问本机 wechat-cli"
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+        if not port:
+            raise ValueError
+    except ValueError:
+        return False, "wechat-cli 端口无效"
+    directory = resolve_wechat_cli_dir(project_root, configured_dir=cli_dir) if cli_dir else None
+    service = WeChatCLIService(project_root, port, cli_dir=directory)
+    service.base_url = url
+    return service.start(wait_ready_sec, detach=detach)
 
 
 # ── Incremental WeChat DB -> ParsedBundle Sync ─────────────────────────────
@@ -544,12 +731,12 @@ def _parse_iso_to_unix(iso_str: str) -> int:
     s = iso_str.strip()
     try:
         return int(datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp())
-    except Exception:
+    except (OSError, OverflowError, ValueError):
         pass
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y/%m/%d %H:%M:%S"):
         try:
             return int(datetime.strptime(s[:19], fmt).timestamp())
-        except Exception:
+        except (OSError, OverflowError, ValueError):
             continue
     return 0
 
@@ -609,21 +796,6 @@ def build_bundle_from_wechat_messages(
     )
 
 
-def _load_watermarks(path: Path = WATERMARKS_PATH) -> dict[str, dict[str, int]]:
-    if not path.is_file():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
-
-
-def _save_watermarks(wm: dict[str, dict[str, int]], path: Path = WATERMARKS_PATH) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(wm, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
 def pull_incremental_wechat_bundles(
     client: WeChatDBClient,
     store: InboxStore,
@@ -636,7 +808,7 @@ def pull_incremental_wechat_bundles(
     watermarks_path: Path = WATERMARKS_PATH,
     on_progress: Any = None,
 ) -> tuple[list[ParsedBundle], dict[str, Any]]:
-    """Pull only new messages since last sync watermark from local wechat-cli and save as bundles."""
+    """Compatibility view over the authorized queue. No duplicate transcript on disk."""
     meta: dict[str, Any] = {
         "connected": False,
         "has_data": False,
@@ -651,21 +823,29 @@ def pull_incremental_wechat_bundles(
             on_progress(msg)
 
     if not client.is_alive(timeout=2.0):
-        meta["error"] = "wechat-cli 本地服务未运行"
+        meta["error"] = "微信只读数据源不可用"
         return [], meta
     meta["connected"] = True
 
     try:
         status = client.get_status(timeout=5.0)
     except Exception as exc:
-        meta["error"] = str(exc)
+        meta["error"] = type(exc).__name__
         return [], meta
 
     if not status.get("hasData") or int(status.get("dbCount") or 0) <= 0:
-        meta["error"] = "wechat-cli 尚未完成数据库解密"
+        meta["error"] = "微信明文数据库未就绪"
         return [], meta
     meta["has_data"] = True
-
+    from .providers import wechat_account,any_selected
+    try:
+        account=wechat_account(status)
+        with store._connect() as db:
+            if not any_selected(db,"wechat",account):
+                return [],meta
+    except ValueError:
+        meta["error"]="无法确定微信账号"
+        return [],meta
     if do_refresh:
         try:
             emit("正在刷新本地微信最新聊天数据库...")
@@ -674,96 +854,23 @@ def pull_incremental_wechat_bundles(
         except Exception:
             meta["refreshed"] = False
 
+    from . import ingestion
+    from .parser import ChatMessage
+    from .task_service import now
     try:
-        sessions = client.list_sessions(limit=200)
+        result, cursors = ingestion.fetch(store,client,{}, {},lookback_hours,max_sessions,0)
+        pending = ingestion.queued(store,account=result["account_key"])
+        ingestion.save_json(watermarks_path,cursors)
     except Exception as exc:
-        meta["error"] = f"获取会话列表失败: {exc}"
-        return [], meta
-
-    watch_set = {s.strip() for s in (watch_sessions or []) if str(s).strip()}
-    if watch_set:
-        selected = [s for s in sessions if str(s.get("username") or "") in watch_set]
-    else:
-        normal = [
-            s
-            for s in sessions
-            if str(s.get("accountType") or "normal") == "normal"
-            and not bool(s.get("isHidden", False))
-        ]
-        selected = normal[: max(1, int(max_sessions))]
-
-    watermarks = _load_watermarks(watermarks_path)
-    dirty_wm = False
-    now_ts = int(time.time())
-    default_since = now_ts - max(1, int(lookback_hours)) * 3600
-
-    created: list[ParsedBundle] = []
-    for sess in selected:
-        talker = str(sess.get("username") or "").strip()
-        if not talker:
-            continue
-        meta["sessions_checked"] += 1
-        wm = watermarks.get(talker) or {}
-        last_ts = int(wm.get("last_ts") or 0)
-        last_seq = int(wm.get("last_seq") or 0)
-
-        # Quick skip if session's lastTime is older than our watermark
-        sess_last_ts = _parse_iso_to_unix(str(sess.get("lastTime") or ""))
-        if last_ts > 0 and sess_last_ts > 0 and sess_last_ts <= last_ts:
-            continue
-
-        since_ts = (last_ts + 1) if last_ts > 0 else default_since
-        try:
-            msgs = client.get_messages(
-                talker,
-                limit=200,
-                reverse=False,
-                start_time=since_ts,
-            )
-        except Exception:
-            continue
-
-        # Filter out already-seen sequences & pure system noise (10000)
-        fresh: list[dict[str, Any]] = []
-        max_seq = last_seq
-        max_ts = last_ts
-        for m in msgs:
-            seq = int(m.get("seq") or 0)
-            m_ts = _parse_iso_to_unix(str(m.get("time") or ""))
-            if last_seq > 0 and seq > 0 and seq <= last_seq:
-                continue
-            if seq > max_seq:
-                max_seq = seq
-            if m_ts > max_ts:
-                max_ts = m_ts
-            m_type = int(m.get("type") or 1)
-            content = str(m.get("content") or "").strip()
-            if m_type == 10000 or not content:
-                continue
-            fresh.append(m)
-
-        if max_ts > last_ts or max_seq > last_seq:
-            watermarks[talker] = {"last_ts": max(max_ts, now_ts if fresh else last_ts), "last_seq": max_seq}
-            dirty_wm = True
-
-        if not fresh:
-            continue
-
-        name = session_display_name(sess)
-        bundle = build_bundle_from_wechat_messages(
-            talker=talker,
-            session_name=name,
-            messages=fresh,
-            bundles_root=bundles_root,
-            source="wechat_db",
-        )
-        store.save_bundle(bundle, queued_for_merge=False)
-        created.append(bundle)
-        meta["messages_pulled"] += len(fresh)
-
-    if dirty_wm:
-        _save_watermarks(watermarks, watermarks_path)
-
+        meta["error"] = type(exc).__name__
+        return [],meta
+    meta.update(account_key=result["account_key"],sessions_checked=result["sessions_checked"])
+    created = []
+    for conv in pending:
+        messages = [ChatMessage(m["sender"],m["t"],m["text"]) for m in conv["messages"] if not m["batch_id"]]
+        if messages:
+            created.append(ParsedBundle(conv["source_id"],conv["name"],"wechat_db",now(),"","","","",messages))
+            meta["messages_pulled"]+=len(messages)
     return created, meta
 
 

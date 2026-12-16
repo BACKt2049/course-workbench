@@ -1,0 +1,1179 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="icon" href="data:," />
+  <title>北洋 · 学习工作台 / 交互原型</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      --blue: #075793;
+      --ink: #132f48;
+      --gray: #64778c;
+      --line: #e0e8ef;
+      --white: #fff;
+      margin: 0;
+      color: var(--ink);
+      background: #f4f7fa;
+      font:
+        14px/1.6 "Segoe UI",
+        "Microsoft YaHei UI",
+        sans-serif;
+    }
+    button,
+    input,
+    select {
+      font: inherit;
+      color: inherit;
+      border: 0;
+      background: none;
+    }
+    button {
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      padding: 8px 12px;
+      border-radius: 8px;
+    }
+    button:hover {
+      background: #edf4fc;
+    }
+    button:focus-visible,
+    input:focus-visible {
+      outline: 2px solid #459ddd;
+    }
+    svg {
+      width: 19px;
+      height: 19px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.7;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      flex: none;
+    }
+    aside {
+      position: fixed;
+      inset: 0 auto 0 0;
+      width: 222px;
+      background: linear-gradient(170deg, #063f70, #072e51 85%);
+      color: white;
+      display: flex;
+      flex-direction: column;
+      padding: 32px 18px 24px;
+      overflow: auto;
+    }
+    aside img {
+      width: 160px;
+      margin: 0 auto 12px;
+    }
+    aside small {
+      font-size: 12px;
+      color: #b4d0e8;
+      letter-spacing: 0.38em;
+      text-align: center;
+    }
+    nav {
+      margin-top: 28px;
+    }
+    nav button {
+      width: 100%;
+      justify-content: flex-start;
+      font-size: 15px;
+      gap: 14px;
+      padding: 12px 16px;
+      margin-bottom: 4px;
+      color: #d5e6f8;
+    }
+    nav button:hover,
+    nav button.on {
+      background: #ffffff17;
+      color: white;
+    }
+    nav button.on {
+      box-shadow: inset 3px 0 #edc98e;
+      font-weight: 600;
+    }
+    nav label {
+      display: block;
+      color: #92b4cf;
+      letter-spacing: 0.16em;
+      font-size: 12px;
+      margin: 23px 15px 9px;
+    }
+    aside footer {
+      margin-top: auto;
+      padding: 20px 13px 0;
+      border-top: 1px solid #ffffff25;
+      color: #abc6dd;
+      font-size: 12px;
+    }
+    aside footer strong {
+      color: white;
+      font-size: 14px;
+      display: block;
+      margin-bottom: 3px;
+    }
+    main {
+      margin-left: 222px;
+      padding: 0 clamp(24px, 3.2vw, 65px) 36px;
+      max-width: 1650px;
+    }
+    .bar,
+    .flex,
+    .between,
+    .row,
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .between,
+    .bar {
+      justify-content: space-between;
+    }
+    .bar {
+      height: 80px;
+    }
+    .bar span,
+    small,
+    .sub {
+      color: var(--gray);
+      font-size: 13px;
+    }
+    .bar small {
+      background: #e7edf3;
+      padding: 4px 10px;
+      border-radius: 6px;
+    }
+    .btn {
+      background: var(--blue);
+      color: white;
+      padding: 10px 18px;
+      font-weight: 600;
+    }
+    .btn:hover {
+      background: #034373;
+    }
+    .outline {
+      border: 1px solid #d5e1ea;
+      background: white;
+      color: var(--blue);
+    }
+    .hero {
+      position: relative;
+      overflow: hidden;
+      border-radius: 16px;
+      background: linear-gradient(105deg, #074a82, #1d699a 70%, #478cb2);
+      color: white;
+      padding: 28px 32px;
+      min-height: 177px;
+      isolation: isolate;
+    }
+    .hero:after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: url("../bridge/tju/campus.png") no-repeat right top/auto 126%;
+      z-index: -1;
+      mask-image: linear-gradient(90deg, transparent 36%, black 75%);
+    }
+    .hero .date {
+      letter-spacing: 0.05em;
+      color: #d0e7fa;
+    }
+    .hero p {
+      margin: 0;
+      color: #e1f0ff;
+      font-size: 15px;
+    }
+    .hero p b {
+      color: #ffdd9e;
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font-size: 30px;
+      letter-spacing: 0.02em;
+      font-weight: 650;
+      margin: 9px 0;
+    }
+    h2 {
+      font-size: 18px;
+    }
+    h3 {
+      font-size: 16px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(324px, 1fr);
+      gap: 22px;
+      margin-top: 22px;
+      align-items: start;
+    }
+    .card {
+      background: white;
+      border: 1px solid var(--line);
+      box-shadow: 0 4px 16px #24456904;
+      border-radius: 14px;
+      padding: 22px 24px;
+      min-width: 0;
+    }
+    .card + .card {
+      margin-top: 18px;
+    }
+    .link {
+      font-size: 13px;
+      color: var(--blue);
+      padding: 6px;
+    }
+    .tabs {
+      display: flex;
+      gap: 16px;
+      margin: 14px 0 2px;
+      border-bottom: 1px solid var(--line);
+    }
+    .tabs button {
+      border-radius: 0;
+      padding: 9px 5px;
+      color: var(--gray);
+      border-bottom: 2px solid transparent;
+    }
+    .tabs .on {
+      color: var(--blue);
+      border-bottom-color: var(--blue);
+      font-weight: bold;
+    }
+    .row {
+      border-bottom: 1px solid #edf1f5;
+      padding: 16px 0;
+      gap: 13px;
+    }
+    .row:last-child {
+      border: 0;
+    }
+    .check {
+      border-radius: 100%;
+      border: 1.6px solid #a5b7c9;
+      width: 20px;
+      height: 20px;
+      flex: none;
+      padding: 0;
+      color: white;
+    }
+    .check.done,
+    .check:hover {
+      background: var(--blue);
+      border-color: var(--blue);
+    }
+    .title {
+      display: block;
+      text-align: left;
+      padding: 0;
+      flex: 1;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .title:hover {
+      background: none;
+      color: #126dae;
+    }
+    .title strong {
+      font-size: 15px;
+      display: block;
+      margin-bottom: 7px;
+    }
+    .done + .title strong {
+      color: #8793a1;
+      text-decoration: line-through;
+    }
+    .tag,
+    .chip {
+      display: inline-block;
+      padding: 2px 8px;
+      font-size: 12px;
+      border-radius: 5px;
+      background: #e8f1fc;
+      color: #215a94;
+      margin-right: 7px;
+    }
+    .tag.wx {
+      color: #177962;
+      background: #e2f5ee;
+    }
+    .tag.own {
+      color: #7c5a96;
+      background: #f3ecfa;
+    }
+    .due {
+      font-size: 13px;
+      color: var(--gray);
+      white-space: nowrap;
+    }
+    .alert {
+      color: #bf512e;
+    }
+    .add {
+      width: 100%;
+      background: #f5f8fb;
+      color: var(--gray);
+      justify-content: flex-start;
+      margin-top: 14px;
+    }
+    .track {
+      height: 5px;
+      background: #e5ecf3;
+      border-radius: 9px;
+      overflow: hidden;
+      margin-top: 14px;
+    }
+    .track div {
+      height: 100%;
+      background: #1576b8;
+      transition: width 0.2s;
+    }
+    .dates {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      gap: 4px;
+      margin: 16px 0;
+    }
+    .dates button {
+      display: block;
+      font-size: 12px;
+      padding: 8px 0;
+      color: var(--gray);
+    }
+    .dates b {
+      display: block;
+      font-size: 16px;
+    }
+    .dates .on {
+      color: white;
+      background: var(--blue);
+    }
+    .lesson {
+      display: flex;
+      gap: 14px;
+      width: 100%;
+      padding: 9px 0;
+      text-align: left;
+      justify-content: start;
+    }
+    .lesson time {
+      font-variant-numeric: tabular-nums;
+      color: var(--gray);
+      font-size: 13px;
+    }
+    .lesson div {
+      flex: 1;
+      background: #eef5fc;
+      padding: 12px 14px;
+      border-left: 3px solid #4289c0;
+      border-radius: 6px;
+    }
+    .lesson:nth-child(even) div {
+      background: #e9f6f4;
+      border-color: #34968c;
+    }
+    .lesson strong {
+      display: block;
+      font-size: 15px;
+    }
+    .status {
+      color: #187a60;
+      font-size: 12px;
+    }
+    .status:before {
+      content: "";
+      display: inline-block;
+      background: #21a078;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      margin-right: 7px;
+    }
+    .foot {
+      font-size: 12px;
+      color: var(--gray);
+      margin-top: 20px;
+      text-align: center;
+    }
+    dialog {
+      padding: 25px;
+      border: 0;
+      border-radius: 16px;
+      width: min(92vw, 490px);
+      color: var(--ink);
+    }
+    dialog::backdrop {
+      background: #09294270;
+    }
+    dialog p,
+    .note {
+      background: #f0f6fc;
+      border-radius: 8px;
+      margin: 16px 0;
+      padding: 14px;
+      color: #355c7a;
+    }
+    input,
+    select {
+      border: 1px solid #cddce8;
+      border-radius: 8px;
+      padding: 10px 12px;
+      width: 100%;
+      margin-top: 7px;
+    }
+    .field {
+      display: block;
+      margin: 18px 0;
+      color: var(--gray);
+    }
+    .profiles {
+      display: grid;
+      grid-template-columns: 275px minmax(0, 1fr);
+      gap: 20px;
+      margin-top: 20px;
+    }
+    .profiles .card {
+      margin: 0;
+    }
+    .profile {
+      width: 100%;
+      display: block;
+      text-align: left;
+      padding: 13px;
+      margin: 6px 0;
+    }
+    .profile.on {
+      background: #e9f3ff;
+      color: #075793;
+    }
+    .profile small {
+      display: block;
+      overflow-wrap: anywhere;
+    }
+    .note {
+      overflow-wrap: anywhere;
+    }
+    .note.bad {
+      background: #fff0e9;
+      color: #a04928;
+    }
+    .actions {
+      flex-wrap: wrap;
+    }
+    .planner {
+      container-type: inline-size;
+      font-variant-numeric: tabular-nums;
+    }
+    .planner .card {
+      padding: 0;
+      overflow: hidden;
+    }
+    .week-head {
+      padding: 18px 22px;
+    }
+    .week-head h2 {
+      font-size: 22px;
+      letter-spacing: .02em;
+    }
+    .week-head small {
+      padding-left: 14px;
+      border-left: 1px solid var(--line);
+    }
+    .week-nav, .exam-filter {
+      display: inline-flex;
+      padding: 3px;
+      border-radius: 10px;
+      background: #f0f4f8;
+      color: #526b83;
+    }
+    .week-nav button, .exam-filter button {
+      padding: 5px 13px;
+      font-size: 13px;
+      border-radius: 7px;
+    }
+    .week-nav button:hover, .exam-filter button:hover {
+      background: #e2ebf4;
+    }
+    .week-nav .current, .exam-filter [aria-pressed="true"] {
+      background: white;
+      color: var(--blue);
+      box-shadow: 0 1px 4px #0c426c19;
+      font-weight: 600;
+    }
+    .week-nav svg {
+      width: 16px;
+      height: 16px;
+    }
+    .week-nav button:disabled {
+      cursor: default;
+      opacity: .35;
+      background: transparent;
+    }
+    .week {
+      width: 100%;
+      table-layout: fixed;
+      border-spacing: 0;
+      --rail: 112px;
+    }
+    .week th, .week td {
+      text-align: center;
+      border-top: 1px solid #e7edf3;
+      padding: 5px;
+    }
+    .week thead th {
+      color: #5a7085;
+      background: #f8fafc;
+      padding: 10px 0;
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .week th:first-child {
+      width: var(--rail);
+    }
+    .week th span {
+      display: inline-flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .week thead b {
+      font-size: 16px;
+      color: var(--ink);
+      display: grid;
+      place-items: center;
+      width: 29px;
+      height: 29px;
+      border-radius: 50%;
+    }
+    .week tbody th {
+      color: #3d566e;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .week time {
+      display: block;
+      color: var(--gray);
+      font-size: 12px;
+      font-weight: 400;
+      margin-top: 3px;
+    }
+    .week td {
+      border-left: 1px solid #edf2f6;
+      height: 83px;
+    }
+    .week td:nth-last-child(-n+2) {
+      background: #fbfcfd;
+    }
+    .week [aria-current="date"], .week td.today {
+      background: #f0f7ff;
+      color: var(--blue);
+    }
+    .week [aria-current="date"] b {
+      background: var(--blue);
+      color: white;
+    }
+    .slot {
+      width: 100%;
+      height: 100%;
+      min-height: 68px;
+      padding: 8px clamp(6px, 1cqw, 16px);
+      align-items: flex-start;
+      flex-direction: column;
+      gap: 4px;
+      background: var(--tint, #e4f0ff);
+      color: var(--tone, #185c98);
+      box-shadow: inset 3px 0 var(--edge, #508dd2);
+      transition: filter .15s;
+    }
+    .slot:hover {
+      background: var(--tint, #e4f0ff);
+      filter: saturate(1.25) brightness(.97);
+    }
+    .slot.jade { --tint: #def4ef; --tone: #12695d; --edge: #35a492; }
+    .slot.iris { --tint: #eeebff; --tone: #584699; --edge: #9381d3; }
+    .slot.sand { --tint: #fff1db; --tone: #865518; --edge: #dda651; }
+    .slot.rose { --tint: #fbe9ec; --tone: #964560; --edge: #d78298; }
+    .slot small, .exam small, .exam-heading h2 {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .slot small {
+      font-size: 12px;
+      color: inherit;
+      gap: 3px;
+    }
+    .slot svg, .exam small svg {
+      height: 14px;
+      width: 14px;
+    }
+    .empty-plan {
+      padding: 36px 10px;
+      text-align: center;
+      color: var(--gray);
+    }
+    .exam-heading {
+      margin: 22px 0 12px;
+    }
+    .exam-heading h2 {
+      gap: 9px;
+    }
+    .exam-heading h2 svg {
+      color: var(--blue);
+      width: 21px;
+      height: 21px;
+    }
+    .exam-heading small {
+      font-weight: 400;
+    }
+    .exam-list {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .exam {
+      text-align: left;
+      background: white;
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      padding: 18px;
+      gap: 16px;
+      justify-content: flex-start;
+      transition: border-color .15s;
+    }
+    .exam:hover {
+      background: white;
+      border-color: #8db8dc;
+    }
+    .exam-date {
+      display: grid;
+      place-items: center;
+      align-content: center;
+      background: #f0f6fc;
+      border-radius: 9px;
+      color: var(--blue);
+      font-size: 12px;
+      width: 58px;
+      height: 79px;
+      flex: none;
+    }
+    .exam-date b {
+      font-size: 24px;
+      line-height: 1.22;
+    }
+    .exam-meta {
+      flex: 1;
+    }
+    .exam-meta strong {
+      font-size: 16px;
+    }
+    .exam-meta small {
+      margin-top: 5px;
+      color: #526981;
+    }
+    .countdown {
+      padding: 2px 8px;
+      background: #edf4fc;
+      color: #245e93;
+      font-size: 12px;
+      border-radius: 6px;
+      white-space: nowrap;
+    }
+    .exam.soon .countdown, .exam.soon .exam-date {
+      background: #fff1e4;
+      color: #ad4e11;
+    }
+    .exam-list .empty-plan {
+      grid-column: 1 / -1;
+      border: 1px dashed #cedbe6;
+      border-radius: 12px;
+      padding: 22px;
+    }
+    @container (max-width: 1030px) {
+      .week { --rail: 90px; }
+      .slot svg { display: none; }
+      .slot { align-items: center; }
+      .exam { gap: 10px; padding: 14px; }
+      .exam-meta .between { gap: 4px; }
+      .exam-meta strong { font-size: 14px; }
+      .exam-date { width: 46px; }
+    }
+    @container (max-width: 740px) {
+      .exam-list { grid-template-columns: 1fr; gap: 9px; }
+      .exam { gap: 16px; }
+      .exam-date { width: 56px; }
+    }
+    @container (max-width: 850px) {
+      .week td { padding: 3px; }
+      .slot { font-size: 13px; padding: 4px 2px; }
+      .slot small { font-size: 11px; }
+      .week { --rail: 68px; }
+      .week time span { display: block; height: 0; font-size: 0; }
+      .week time { line-height: 1.3; }
+      .week thead th span { gap: 1px; }
+    }
+    @container (max-width: 670px) {
+      .week-head { padding: 12px; gap: 6px; }
+      .week-head > div:first-child { display: block; }
+      .week-head h2 { font-size: 18px; }
+      .week-head small { padding: 0; border: none; font-size: 12px; }
+      .week-nav button, .exam-filter button { padding: 6px 10px; }
+      .week { --rail: 51px; }
+      .week thead th span { display: grid; justify-items: center; }
+      .week thead th { padding: 6px 0; font-size: 12px; }
+      .week tbody th { font-size: 11px; padding: 0; }
+      .week time { font-size: 11px; }
+      .week td { padding: 2px; height: 65px; }
+      .slot { box-shadow: none; border-radius: 6px; min-height: 58px; font-size: 12px; }
+      .slot strong { max-width: 2em; line-height: 1.45; }
+      .slot small, .week-head .year { display: none; }
+      .exam-heading { margin-top: 16px; }
+      .exam-heading h2 { font-size: 16px; gap: 5px; }
+    }
+    @container (max-width: 350px) {
+      .week { --rail: 42px; }
+      .week-nav button, .exam-filter button { padding: 6px; }
+      .week td { padding: 1px; }
+      .slot { padding: 0; font-size: 11px; }
+      .exam-heading h2 svg { display: none; }
+    }
+    @media (max-width: 1120px) {
+      aside {
+        width: 175px;
+        padding-inline: 12px;
+      }
+      aside img {
+        width: 136px;
+      }
+      main {
+        margin-left: 175px;
+        padding-inline: 20px;
+      }
+      .grid {
+        grid-template-columns: 1.4fr 1fr;
+        gap: 14px;
+      }
+      .card {
+        padding: 18px;
+      }
+      .hero:after {
+        opacity: 0.55;
+      }
+      .row {
+        flex-wrap: wrap;
+      }
+    }
+    @media (max-width: 890px) {
+      aside {
+        position: static;
+        width: 100%;
+        padding: 12px;
+        display: block;
+      }
+      aside img {
+        width: 110px;
+        margin: 4px 10px;
+      }
+      aside small,
+      aside footer,
+      nav label {
+        display: none;
+      }
+      nav {
+        display: flex;
+        overflow: auto;
+        margin: 0;
+      }
+      nav button {
+        font-size: 13px;
+        white-space: nowrap;
+        padding: 10px;
+        gap: 6px;
+        width: auto;
+      }
+      main {
+        margin: 0;
+        padding: 0 14px 22px;
+      }
+      .grid,
+      .profiles {
+        grid-template-columns: 1fr;
+      }
+      .hero {
+        padding: 20px;
+        min-height: 150px;
+      }
+      .hero:after {
+        opacity: 0.25;
+      }
+      .bar {
+        height: 64px;
+      }
+      .bar small {
+        display: none;
+      }
+      .bar .btn {
+        padding: 7px 11px;
+      }
+      h1 {
+        font-size: 23px;
+      }
+      .title strong {
+        font-size: 14px;
+      }
+      .due {
+        font-size: 12px;
+      }
+      .profiles .card:first-child {
+        display: flex;
+        overflow: auto;
+        gap: 5px;
+      }
+      .profile {
+        min-width: 155px;
+      }
+      .profile small {
+        font-size: 11px;
+      }
+      .card {
+        padding: 16px;
+      }
+      .row {
+        gap: 8px;
+      }
+      .tabs {
+        gap: 7px;
+      }
+    }
+  </style>
+  <aside>
+    <img src="../bridge/tju/wordmark.png" alt="天津大学" /><small>北洋学习工作台</small>
+    <nav id="nav"></nav>
+    <footer><strong>实事求是</strong>天津大学　·　1895</footer>
+  </aside>
+  <main>
+    <div class="bar">
+      <div class="flex"><b id="crumb"></b><small>交互原型　/　模拟数据</small></div>
+      <button class="btn" onclick="newTask()">＋　新建任务</button>
+    </div>
+    <div id="page"></div>
+    <p class="foot">演示日期 2026 年 12 月 9 日 · 模拟数据，刷新后重置</p>
+  </main>
+  <dialog id="pop"></dialog>
+  <script>
+    const $ = (id) => document.getElementById(id),
+      esc = (x) =>
+        String(x)
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+          .replaceAll('"', "&quot;");
+    const names = ["今天", "全部任务", "我的课表", "课程中心", "模型服务", "同步与来源"],
+      paths = [
+        "M3 11 12 3l9 8v10h-6v-7H9v7H3Z",
+        "M9 6h12M9 12h12M9 18h12M2 6l2 2 3-4M2 12l2 2 3-4M2 18l2 2 3-4",
+        "M3 5h18v16H3zM8 3v5m8-5v5M3 11h18M9 11v10m6-10v10",
+        "M2 8l10-5 10 5-10 5zM6 10v7q6 5 12 0v-7M22 8v9",
+        "M12 2l2 7 7 3-7 2-2 8-3-8-7-2 7-3zM19 2v5m-2-2h5",
+        "M20 10A8 8 0 0 0 5 6L3 9m0-6v6h6M4 14a8 8 0 0 0 15 4l2-3m0 6v-6h-6",
+      ];
+    // Keep dates and countdowns aligned with the prototype's Wednesday morning.
+    const DAY = 86400000;
+    const termStart = Date.UTC(2026, 7, 31);
+    const demoToday = Date.UTC(2026, 11, 9);
+    const weekOf = (stamp) => Math.floor((stamp - termStart) / (7 * DAY)) + 1;
+    const currentWeek = weekOf(demoToday);
+    let view = location.hash === "#week" ? 2 : 0,
+      filter = 0,
+      day = 2,
+      week = currentWeek,
+      weekExamsOnly = false;
+    const tasks = [
+      ["提交数据结构实验报告", "知到", "数据结构", "今天 16:00"],
+      ["整理本周课题进展，发到组会群", "微信", "实验室讨论组", "今天 18:00"],
+      ["完成第八章课后习题", "知到", "高等数学", "明天 12:00"],
+      ["准备工程制图小组汇报", "微信", "工程制图小组", "周五 14:00"],
+      ["核对期末考试时间", "手动", "个人计划", "今天", true],
+    ];
+    const days = "一二三四五六日";
+    const periods = [
+      ["08:30", "10:05"],
+      ["10:25", "12:00"],
+      ["13:30", "15:05"],
+      ["15:25", "17:00"],
+    ];
+    const classes = [
+      [[0, "高等数学", "26 楼 A203"], [2, "大学物理", "北洋楼 A202"]],
+      [[1, "线性代数", "23 楼 306"], [3, "大学英语", "外语楼 205"]],
+      [[1, "数据结构", "计算机楼 305"], [2, "工程制图", "北洋楼 A202"]],
+      [[0, "高等数学", "26 楼 A203"], [2, "大学体育", "东区体育场"]],
+      [[1, "大学物理", "北洋楼 A202"], [3, "工程实践", "实训楼 102"]],
+      [[0, "工程实践", "实训楼 102"]],
+      [],
+    ];
+    const colors = {
+      高等数学: "blue", 大学物理: "jade", 线性代数: "iris", 大学英语: "rose",
+      数据结构: "blue", 工程制图: "sand", 大学体育: "iris", 工程实践: "jade",
+    };
+    const exams = [
+      { name: "大学英语", date: Date.UTC(2026, 11, 13), time: "09:00–11:00", room: "26 楼 A105" },
+      { name: "线性代数", date: Date.UTC(2026, 11, 17), time: "15:30–17:30", room: "23 楼 302" },
+      { name: "数据结构", date: Date.UTC(2026, 11, 22), time: "09:00–11:00", room: "计算机楼 201" },
+    ];
+    const icon = (path) => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${path}"/></svg>`;
+    const pin = icon("M19 10c0 5-7 12-7 12S5 15 5 10a7 7 0 1 1 14 0ZM15 10a3 3 0 1 0-6 0 3 3 0 0 0 6 0");
+    const clock = icon("M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2");
+    const clipboard = icon("M9 5H5v16h14V5h-4M9 3h6v4H9zM9 14l2 2 5-5");
+    function render() {
+      $("nav").innerHTML = names
+        .map(
+          (n, i) =>
+            `${i === 2 ? "<label>校园学习</label>" : i === 4 ? "<label>连接设置</label>" : ""}<button class="${i === view ? "on" : ""}" onclick="go(${i})"><svg viewBox="0 0 24 24"><path d="${paths[i]}"/></svg>${n}</button>`,
+        )
+        .join("");
+      $("crumb").textContent = names[view];
+      let done = tasks.filter((t) => t[4]).length;
+      $("page").innerHTML =
+        view === 0
+          ? `<div class="hero"><div class="date">12 月 9 日　星期三　 /　 第 15 教学周</div><h1>上午好，今天有 ${tasks.length - done} 项待办</h1><p>下一节　<b>10:25</b>　数据结构　·　计算机楼 305</p></div><div class="grid"><div>${list()}</div><div><div class="card"><div class="between"><h2>课程日程</h2><button class="link" onclick="go(2)">查看周课表　→</button></div><div class="dates">${[...days].map((d, i) => `<button class="${i === day ? "on" : ""}" onclick="day=${i};render()">${d}<b>${7 + i}</b></button>`).join("")}</div>${lessons(day)}</div><div class="card"><div class="between"><h2>同步状态</h2><button class="link" onclick="go(5)">管理　→</button></div><div class="between" style="margin-top:14px"><span class="status">微信 · 教务 · 知到</span><small>09:41 更新</small></div></div></div></div>`
+          : view === 1
+            ? list()
+            : view === 2
+              ? weekPage()
+              : view === 3
+                ? courses()
+                : view === 4
+                  ? settings()
+                  : sources();
+    }
+    function go(n) {
+      view = n;
+      filter = 0;
+      render();
+      window.scrollTo(0, 0);
+    }
+    function list() {
+      let done = tasks.filter((t) => t[4]).length;
+      return `<div class="card"><div class="between"><h2>${view ? "全部任务" : "任务清单"}</h2><small>完成 ${done} / ${tasks.length}</small></div><div class="track"><div style="width:${(done / tasks.length) * 100}%"></div></div><div class="tabs">${["全部", "待完成", "已完成"].map((n, i) => `<button class="${filter === i ? "on" : ""}" onclick="filter=${i};render()">${n}</button>`).join("")}</div>${tasks.map(([title, src, course, due, ok], i) => (filter && (filter === 2) !== !!ok ? "" : `<div class="row"><button aria-label="切换完成状态" class="check ${ok ? "done" : ""}" onclick="tasks[${i}][4]=!tasks[${i}][4];render()">${ok ? "✓" : ""}</button><button class="title" onclick="detail(${i})"><strong>${esc(title)}</strong><span class="tag ${src === "微信" ? "wx" : src === "手动" ? "own" : ""}">${src}</span><small>${course}</small></button><span class="due ${!ok && due.startsWith("今天") ? "alert" : ""}">${ok ? "已完成" : due}</span></div>`)).join("") || '<p class="note">当前没有匹配任务</p>'}<button class="add" onclick="newTask()">＋　添加一项待办</button></div>`;
+    }
+    function lessons(i) {
+      return classes[i].map(([slot, name, room]) =>
+        `<button class="lesson" onclick="course('${name}')"><time>${periods[slot].join("<br>")}</time>
+          <div><strong>${name}</strong><small>${room}</small></div></button>`
+      ).join("") || "<small>当天没有课</small>";
+    }
+    function dateLabel(stamp) {
+      const d = new Date(stamp);
+      return `${d.getUTCMonth() + 1}月${d.getUTCDate()}日`;
+    }
+    function weekPage() {
+      const monday = termStart + (week - 1) * 7 * DAY;
+      const stamps = Array.from(days, (_, i) => monday + i * DAY);
+      const teaching = week >= 1 && week <= 16;
+      const headers = stamps.map((stamp, i) =>
+        `<th scope="col" ${stamp === demoToday ? 'aria-current="date"' : ""}>
+          <span>周${days[i]}<b>${new Date(stamp).getUTCDate()}</b></span></th>`
+      ).join("");
+      const rows = periods.map(([start, end], slot) => {
+        const cells = classes.map((list, i) => {
+          const entry = list.find(([index]) => index === slot);
+          const cell = stamps[i] === demoToday ? '<td class="today">' : '<td>';
+          if (!entry) return cell + "</td>";
+          const [, name, room] = entry;
+          return `${cell}<button class="slot ${colors[name]}" onclick="course('${name}')"
+            aria-label="周${days[i]} ${start}–${end} ${name} ${room}">
+            <strong>${name}</strong><small>${pin}${room}</small></button></td>`;
+        }).join("");
+        return `<tr><th scope="row">${2 * slot + 1}–${2 * slot + 2} 节
+          <time>${start}<span>–</span>${end}</time></th>${cells}</tr>`;
+      }).join("");
+      return `<div class="planner"><section class="card">
+        <div class="between week-head">
+          <div class="flex" aria-live="polite"><h2>第 ${week} 周</h2>
+            <small><span class="year">${new Date(monday).getUTCFullYear()} 年 </span>${dateLabel(monday)} – ${dateLabel(stamps[6])}</small>
+          </div>
+          <div class="week-nav">
+            <button aria-label="上周" title="上周" ${week === 1 ? "disabled" : ""} onclick="week--;render()">${icon("M15 5l-7 7 7 7")}</button>
+            <button class="current" onclick="week=currentWeek;render()">本周</button>
+            <button aria-label="下周" title="下周" onclick="week++;render()">${icon("M9 5l7 7-7 7")}</button>
+          </div>
+        </div>
+        <table class="week" aria-label="第 ${week} 周课表">
+          <thead><tr><th scope="col">节次</th>${headers}</tr></thead>
+          <tbody>${teaching ? rows : '<tr><td colspan="8">本周暂无排课</td></tr>'}</tbody>
+        </table>
+      </section>${examSection()}</div>`;
+    }
+    function examSection() {
+      const visible = exams.filter((exam) => !weekExamsOnly || weekOf(exam.date) === week);
+      const cards = visible.map((exam) => {
+        const d = new Date(exam.date);
+        const remaining = (exam.date - demoToday) / DAY;
+        const status = remaining < 0 ? "已结束" : remaining === 0 ? "今天" : `还有 ${remaining} 天`;
+        return `<button class="exam ${remaining >= 0 && remaining <= 7 ? "soon" : ""}"
+            onclick="examDetail(${exams.indexOf(exam)})">
+          <span class="exam-date">${d.getUTCMonth() + 1} 月<b>${d.getUTCDate()}</b>周${days[(d.getUTCDay() + 6) % 7]}</span>
+          <span class="exam-meta">
+            <span class="between"><strong>${exam.name}</strong><span class="countdown">${status}</span></span>
+            <small>${clock}${exam.time}</small><small>${pin}${exam.room}</small>
+          </span>
+        </button>`;
+      }).join("");
+      return `<section aria-label="考试安排">
+        <div class="between exam-heading">
+          <h2>${clipboard}考试安排 <small aria-live="polite">${visible.length} 场</small></h2>
+          <div class="exam-filter">
+            <button aria-pressed="${!weekExamsOnly}" onclick="weekExamsOnly=false;render()">本学期</button>
+            <button aria-pressed="${weekExamsOnly}" onclick="weekExamsOnly=true;render()">第 ${week} 周</button>
+          </div>
+        </div>
+        <div class="exam-list">${cards || '<p class="empty-plan">本周暂无考试</p>'}</div>
+      </section>`;
+    }
+    function examDetail(index) {
+      const exam = exams[index];
+      const task = tasks.indexOf(exam.reviewTask);
+      modal(`${exam.name} · 期末考试`,
+        `<p>第 ${weekOf(exam.date)} 周　${dateLabel(exam.date)}　${exam.time}<br>考场　${exam.room}</p>` +
+        (task >= 0
+          ? `<button class="outline" onclick="detail(${task})">查看复习待办 →</button>`
+          : `<button class="btn" onclick="addReview(${index})">＋ 加入今天的复习待办</button>`)
+      );
+    }
+    function addReview(index) {
+      const exam = exams[index];
+      if (!exam.reviewTask) {
+        exam.reviewTask = [`复习${exam.name}（${dateLabel(exam.date)}考试）`, "教务", exam.name, "今天"];
+        tasks.unshift(exam.reviewTask);
+      }
+      examDetail(index);
+    }
+    function courses() {
+      return (
+        '<div class="card"><h2>本学期课程</h2>' +
+        [...new Set(classes.flat().map(([, name]) => name))]
+          .map(
+            (n) =>
+              `<div class="between row"><b>${n}</b><button class="link" onclick="course('${n}')">查看安排与任务　→</button></div>`,
+          )
+          .join("") +
+        "</div>"
+      );
+    }
+    function modal(title, body) {
+      $("pop").innerHTML =
+        `<div class="between"><h2>${esc(title)}</h2><button onclick="$('pop').close()">关闭</button></div>${body}`;
+      if (!$("pop").open) $("pop").showModal();
+    }
+    function course(n) {
+      modal(
+        n,
+        `<p>${classes.flatMap((list, i) =>
+          list.filter(([, name]) => name === n).map(([slot, , room]) =>
+            `周${days[i]}　${periods[slot].join("–")}　${room}`
+          )
+        ).join("<br>")}</p><h3>关联任务</h3>` +
+          (tasks
+            .map((t, i) => (t[2].includes(n) ? `<button onclick="detail(${i})">${esc(t[0])}　→</button>` : ""))
+            .join("") || "暂无任务"),
+      );
+    }
+    function detail(i) {
+      const t = tasks[i];
+      modal(
+        t[0],
+        `<p>${t[1]}　/　${t[2]}<br>${t[3]}</p><button class="btn" onclick="tasks[${i}][4]=!tasks[${i}][4];$('pop').close();render()">${t[4] ? "恢复待办" : "标记完成"}</button>`,
+      );
+    }
+    function newTask() {
+      modal(
+        "新建任务",
+        `<form onsubmit="event.preventDefault();if(!$('title').value.trim())return;tasks.unshift([$('title').value,'手动','个人计划','今天']);$('pop').close();go(0)"><label class="field">任务名称<input required maxlength="150" id="title" placeholder="准备下一次组会…"></label><button class="btn">加入今天</button></form>`,
+      );
+      $("title").focus();
+    }
+
+    const profiles = [
+      ["DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"],
+      ["智谱开放平台", "https://open.bigmodel.cn/api/paas/v4", "glm-5.4"],
+      ["第三方中转", "https://relay.example.com/v1", "glm-5.4"],
+      ["本地模型", "http://127.0.0.1:1234/v1", "qwen3-8b"],
+    ];
+    let active = 0,
+      editing = 2,
+      tested = false,
+      live = profiles[0].slice();
+    function settings() {
+      const [name, url, model] = profiles[editing];
+      return `<div class="between"><h1>模型服务</h1><small class="status">当前启用　${live[0]} · ${esc(live[2])}</small></div><div class="profiles"><div class="card">${profiles.map(([n, u, m], i) => `<button class="profile ${i === editing ? "on" : ""}" onclick="editing=${i};tested=false;render()"><b>${n}</b>${i === active ? '　<span class="status">生效中</span>' : ""}<small>${esc(m)}</small></button>`).join("")}<button class="add" onclick="profiles.push(['新连接 '+(profiles.length+1),'','']);editing=profiles.length-1;tested=false;render()">＋ 新建连接</button></div>
+<div class="card"><div class="between"><h2>${name}　<span class="chip">编辑草稿</span></h2><small>Chat Completions</small></div>
+<label class="field">接口地址${editing === 2 ? " · 示例域名，正式使用时填中转商的 Base URL" : ""}<input id="url" value="${esc(url)}" placeholder="https://…/v1" oninput="draft()"></label>
+<label class="field">模型 ID<input id="model" value="${esc(model)}" oninput="draft()"></label>
+<label class="field">API Key · 演示专用<input disabled value="${editing === 3 ? "本机免密" : "••••••••••••　模拟密钥，请勿输入真实信息"}"></label>
+<div class="note" id="report"></div>
+<div class="actions"><button class="outline" onclick="simulate()">模拟测试</button><button class="btn" onclick="activate()">启用此配置</button><button onclick="editing=active;profiles[active]=live.slice();tested=false;render()">回到生效配置</button></div></div></div>`;
+    }
+    function draft() {
+      tested = false;
+      profiles[editing][1] = $("url").value.trim();
+      profiles[editing][2] = $("model").value.trim();
+      report();
+    }
+    function report() {
+      const [, u, m] = profiles[editing];
+      let err = "";
+      try {
+        const url = new URL(u);
+        if (url.username || url.password || url.search || url.hash) err = "地址不应包含账号、密钥或参数。";
+        else if (url.protocol !== "https:" && !(url.protocol === "http:" && url.hostname === "127.0.0.1")) err = "请使用 HTTPS";
+        else if (url.hostname === "api.openai.com" && /^glm/i.test(m))
+          err =
+            "模型与地址不匹配。你选择了 GLM，当前请求会发往 OpenAI。请填写中转商提供的 Base URL，并核对该渠道的模型 ID。";
+      } catch {
+        err = "请先填写完整的接口地址。";
+      }
+      if (!m) err = "请填写模型 ID。";
+      $("report").className = "note" + (err ? " bad" : "");
+      $("report").textContent =
+        err ||
+        (tested
+          ? "模拟测试通过　·　没有发出网络请求"
+          : "预计请求　" + u.replace(/(\/chat\/completions)?\/?$/, "") + "/chat/completions");
+      return !err;
+    }
+    function simulate() {
+      tested = report();
+      report();
+    }
+    function activate() {
+      if (!report()) return;
+      if (!tested) {
+        $("report").textContent = "请先点击「模拟测试」。";
+        return;
+      }
+      active = editing;
+      live = profiles[editing].slice();
+      render();
+      $("report").textContent = "演示连接已切换，真实巡检配置保持不变。";
+    }
+    function sources() {
+      return `<div class="card"><h2>同步与来源</h2>${["微信消息", "天津大学教务", "知到 · 智慧树"].map((n, i) => `<div class="row between"><div><h3>${n}</h3><small>${["仅采集已选会话", "33 条排课　·　3 场考试", "6 门课程　·　2 项待办"][i]}</small></div><button class="outline" onclick="this.textContent='模拟同步完成'">模拟同步</button></div>`).join("")}</div>`;
+    }
+    const draw = render;
+    render = () => {
+      draw();
+      if (view === 4) report();
+    };
+    render();
+  </script>
+</html>

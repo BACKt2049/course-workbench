@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import argparse
 import json
+from . import ingestion
 import sqlite3
 import sys
-import time
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -20,9 +20,7 @@ from typing import Any
 from .config import DATA_DIR, BridgeConfig, ensure_data_dirs
 from .storage import InboxStore
 from .wechat_db_client import (
-    WeChatDBClient,
-    _parse_iso_to_unix,
-    session_display_name,
+    WeChatDBClient, open_wechat_reader,
 )
 
 AGENT_WATERMARKS_PATH = DATA_DIR / "agent_todo_watermarks.json"
@@ -44,16 +42,10 @@ def _save_json(path: Path, payload: Any) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _clean_msg_snippet(content: str, max_len: int = 240) -> str:
-    txt = " ".join(str(content or "").split()).strip()
-    if len(txt) > max_len:
-        return txt[: max_len - 1] + "…"
-    return txt
-
-
 def pull_new_messages_for_review(
     *,
-    base_url: str = "http://127.0.0.1:5200",
+    base_url: str = "",
+    worker_cfg: dict | None = None,
     initial_hours: int = 12,
     max_sessions: int = 20,
     max_msgs_per_session: int = 25,
@@ -63,16 +55,24 @@ def pull_new_messages_for_review(
     pending_path: Path = PENDING_WATERMARKS_PATH,
     store: InboxStore | None = None,
     config: BridgeConfig | None = None,
+    internal_queue: bool = False,
 ) -> dict[str, Any]:
-    """Refresh local wechat-cli if requested and return compact incremental messages for AI review."""
+    """Read only authorized conversations through the configured local reader."""
+    from .providers import any_selected, wechat_account
+
     ensure_data_dirs()
     cfg = config or BridgeConfig()
     st = store or InboxStore()
-    client = WeChatDBClient(base_url=base_url)
+    try:
+        client = open_wechat_reader(worker_cfg, cfg, base_url=base_url, http_client=WeChatDBClient)
+        if not client.is_alive(timeout=2.5):
+            return {"ok": False, "error": "微信只读数据源不可用"}
+        account = wechat_account(client.get_status())
+    except (ValueError, OSError, RuntimeError, sqlite3.Error, OverflowError):
+        return {"ok": False, "error": "微信只读数据源不可用"}
 
-    if not client.is_alive(timeout=2.5):
-        return {"ok": False, "error": f"wechat-cli 未在 {base_url} 运行"}
-
+    with st._connect() as db:
+        do_refresh = do_refresh and any_selected(db, "wechat", account)
     refreshed = False
     if do_refresh:
         try:
@@ -81,118 +81,32 @@ def pull_new_messages_for_review(
         except Exception:
             refreshed = False
 
-    sessions = client.list_sessions(limit=200)
-    watch_set = {str(s).strip() for s in (cfg.data.get("wechat_db_watch_sessions") or []) if str(s).strip()}
-    if watch_set:
-        candidates = [s for s in sessions if str(s.get("username") or "") in watch_set]
-    else:
-        candidates = [
-            s
-            for s in sessions
-            if str(s.get("accountType") or "normal") == "normal"
-            and not bool(s.get("isHidden", False))
-        ][: max(1, max_sessions)]
-
-    watermarks = _load_json_dict(watermarks_path)
-    next_wm = dict(watermarks)
-    now_ts = int(time.time())
-    default_since = now_ts - max(1, initial_hours) * 3600
-
-    sessions_out: list[dict[str, Any]] = []
-    total_new_msgs = 0
-
-    for sess in candidates:
-        talker = str(sess.get("username") or "").strip()
-        if not talker:
-            continue
-        wm = watermarks.get(talker) if isinstance(watermarks.get(talker), dict) else {}
-        last_ts = int(wm.get("last_ts") or 0)
-        last_seq = int(wm.get("last_seq") or 0)
-
-        if lookback_hours > 0:
-            floor_ts = now_ts - lookback_hours * 3600
-            if last_ts == 0 or last_ts > floor_ts:
-                last_ts = floor_ts
-                last_seq = 0
-
-        sess_last_ts = _parse_iso_to_unix(str(sess.get("lastTime") or ""))
-        if last_ts > 0 and sess_last_ts > 0 and sess_last_ts <= last_ts:
-            continue
-        if last_ts == 0 and sess_last_ts > 0 and sess_last_ts < default_since:
-            continue
-
-        since_ts = (last_ts + 1) if last_ts > 0 else default_since
-        try:
-            msgs = client.get_messages(talker, limit=120, reverse=False, start_time=since_ts)
-        except Exception:
-            continue
-
-        fresh: list[dict[str, Any]] = []
-        max_seq = last_seq
-        max_ts = last_ts
-        for m in msgs:
-            seq = int(m.get("seq") or 0)
-            m_ts = _parse_iso_to_unix(str(m.get("time") or ""))
-            if last_seq > 0 and seq > 0 and seq <= last_seq:
-                continue
-            if seq > max_seq:
-                max_seq = seq
-            if m_ts > max_ts:
-                max_ts = m_ts
-
-            m_type = int(m.get("type") or 1)
-            # Skip system notifications (10000), revokes (10002), pure stickers (47)
-            if m_type in (10000, 10002, 47):
-                continue
-            snippet = _clean_msg_snippet(str(m.get("content") or ""))
-            if not snippet or snippet in ("[表情]", "[图片]", "[视频]", "[动画表情]"):
-                continue
-
-            is_self = bool(m.get("isSelf"))
-            sender = "我" if is_self else str(m.get("sender") or session_display_name(sess))
-            t_str = str(m.get("time") or "").replace("T", " ")[5:16]
-            fresh.append({"t": t_str, "sender": sender[:24], "is_self": is_self, "text": snippet})
-
-        if max_ts > last_ts or max_seq > last_seq:
-            next_wm[talker] = {"last_ts": max(max_ts, sess_last_ts), "last_seq": max_seq}
-
-        if fresh:
-            total_new_msgs += len(fresh)
-            sessions_out.append(
-                {
-                    "talker": talker,
-                    "name": session_display_name(sess),
-                    "is_group": talker.endswith("@chatroom"),
-                    "total_new": len(fresh),
-                    "messages": fresh[-max_msgs_per_session:],
-                }
-            )
-
-    _save_json(pending_path, next_wm)
-
-    existing_tasks = [
-        {
-            "id": t.id,
-            "title": t.title,
-            "detail": t.detail[:160],
-            "owner": t.owner,
-            "status": t.status,
-            "priority": t.priority,
-            "deadline": t.deadline,
-            "source_bundle_id": t.source_bundle_id,
-            "source_title": t.source_title,
-        }
-        for t in st.list_tasks(include_done=True)[:80]
-    ]
-
+    report, cursors = ingestion.fetch(st, client, cfg, _load_json_dict(watermarks_path),
+                                     initial_hours, max_sessions, lookback_hours)
+    sessions_out = ingestion.queued(st, account=report["account_key"])
+    if not internal_queue:
+        # The CLI payload is destined for an external reviewer.
+        sessions_out = [s for s in sessions_out if s["policy"]["model"]!="local"]
+    from .extraction import model_tasks
+    with st._connect() as db:
+        existing_tasks = []
+        for session in sessions_out:
+            for row in model_tasks(db, session["source_id"]):
+                task = {k: row[k] for k in ("id", "title", "owner", "status", "priority",
+                                           "deadline", "source_bundle_id", "source_title")}
+                task["detail"] = row["detail"][:160]
+                existing_tasks.append(task)
+    ingestion.save_json(pending_path, cursors)
+    total_new_msgs = sum(len(c["messages"]) for c in sessions_out)
     return {
         "ok": True,
         "checked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "refreshed": refreshed,
-        "sessions_checked": len(candidates),
+        "refresh_failed": do_refresh and not refreshed,
+        **report,
         "sessions_with_new": len(sessions_out),
         "total_new_messages": total_new_msgs,
-        "existing_tasks": existing_tasks,
+        "existing_tasks": existing_tasks[:80],
         "new_conversations": sessions_out,
     }
 
@@ -214,71 +128,45 @@ def commit_reviewed_todos(
     added: list[dict[str, Any]] = []
     skipped_dups = 0
 
-    for item in raw_tasks:
-        if not isinstance(item, dict):
-            continue
-        title = str(item.get("title") or "").strip()
-        if not title:
-            continue
-        prio = str(item.get("priority") or "normal").strip().lower()
-        if prio not in ("high", "normal", "low"):
-            prio = "normal"
-        task, created = st.add_task(
-            title=title[:80],
-            detail=str(item.get("detail") or "").strip()[:300],
-            owner=str(item.get("owner") or "").strip()[:40],
-            deadline=str(item.get("deadline") or "").strip()[:40],
-            priority=prio,
-            source_bundle_id=str(item.get("source_bundle_id") or "").strip(),
-            source_title=str(item.get("source_title") or "").strip()[:80],
-            deduplicate=True,
-        )
-        if created:
-            added.append(asdict(task))
-        else:
-            skipped_dups += 1
-
-    raw_completed = payload.get("completed_tasks") or []
-    completed: list[dict[str, Any]] = []
-    if raw_completed:
-        now_full = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        now_tag = datetime.now().strftime("%m-%d %H:%M")
-        conn = sqlite3.connect(str(st.db_path), timeout=10.0)
-        try:
-            for citem in raw_completed:
-                if isinstance(citem, int):
-                    tid, reason = citem, "聊天记录确认已完成"
-                elif isinstance(citem, dict):
-                    try:
-                        tid = int(citem.get("id") or 0)
-                    except (TypeError, ValueError):
-                        continue
-                    reason = " ".join(str(citem.get("reason") or "聊天记录确认已完成").split()).strip()[:120]
-                else:
-                    continue
-                if tid <= 0:
-                    continue
-                row = conn.execute(
-                    "SELECT id, title, detail, status FROM tasks WHERE id = ?",
-                    (tid,),
-                ).fetchone()
-                if not row or str(row[3]) == "done":
-                    continue
-                cur_detail = str(row[2] or "")
-                tag = f"[自动画勾 {now_tag}] {reason}"
-                new_detail = (
-                    cur_detail
-                    if "[自动画勾" in cur_detail
-                    else (f"{cur_detail}｜{tag}" if cur_detail else tag)[:360]
-                )
-                conn.execute(
-                    "UPDATE tasks SET status = 'done', completed_at = ?, detail = ? WHERE id = ?",
-                    (now_full, new_detail, tid),
-                )
-                completed.append({"id": tid, "title": str(row[1]), "reason": reason})
-            conn.commit()
-        finally:
-            conn.close()
+    from .extraction import resolve_status
+    from .task_service import digest
+    completed, changes = [], []
+    with st.service.transaction() as db:
+        for item in raw_tasks:
+            if not isinstance(item, dict) or not item.get("title"):
+                raise ValueError("无效任务")
+            refs = item.get("event_ids", [])
+            source = None
+            if refs:
+                messages = [db.execute("""SELECT m.*,s.talker,s.account_key,s.provider FROM source_events m
+                            JOIN sources s USING(source_id) WHERE event_id=?""", (eid,)).fetchone() for eid in refs]
+                if not all(messages) or len({m['source_id'] for m in messages}) != 1:
+                    raise ValueError("无效的来源证据")
+                m = messages[0]
+                from .providers import source_allowed
+                if m["provider"]!="wechat" or not source_allowed(db,m["source_id"]):
+                    raise PermissionError("来源未授权")
+                source = (m["provider"], m["account_key"], m["talker"], "message",
+                          digest([sorted([[r["event_id"],r["body"]] for r in messages]), item["title"]]))
+            task, created = st.service.create(db=db, source=source, actor="review", source_platform="wechat",
+                **{k: item[k] for k in ("title","detail","owner","deadline","priority","source_title",
+                    "source_bundle_id","scheduled_date","starts_at") if k in item})
+            if refs:
+                db.executemany("INSERT OR IGNORE INTO evidence VALUES(?,?,?)",
+                               [(task.task_uuid, r["event_id"],r["body"]) for r in messages])
+            if created:
+                added.append(asdict(task))
+            else:
+                skipped_dups += 1
+        for item in payload.get("completed_tasks", []):
+            item = {"id": item} if isinstance(item, int) else item
+            task = resolve_status(st.service, db, item)
+            if task:
+                changes.append(item)
+                if task.status == "done":
+                    completed.append(item)
+        db.executemany("UPDATE source_events SET state='done' WHERE event_id=? AND state='queued'",
+                       [(eid,) for eid in payload.get("reviewed_event_ids", [])])
 
     sessions_scanned = int(payload.get("sessions_scanned") or 0)
     summary = str(payload.get("summary") or "").strip()
@@ -317,7 +205,7 @@ def commit_reviewed_todos(
         "completed_count": len(completed),
         "skipped_duplicates": skipped_dups,
         "added_tasks": added,
-        "completed_tasks": completed,
+        "completed_tasks": completed, "status_changes": changes,
         "todo_total": sum(1 for t in all_tasks if t.status == "todo"),
         "done_total": sum(1 for t in all_tasks if t.status == "done"),
         "log": asdict(log),
@@ -326,8 +214,9 @@ def commit_reviewed_todos(
 
 def list_tasks_payload(store: InboxStore | None = None) -> dict[str, Any]:
     st = store or InboxStore()
-    tasks = [asdict(t) for t in st.list_tasks(include_done=True)]
-    logs = [asdict(l) for l in st.list_sync_logs(limit=15)]
+    from .task_service import public_task
+    tasks = [dict(public_task(t),source_title=t.source_title) for t in st.list_tasks(include_done=True)]
+    logs = [asdict(log) for log in st.list_sync_logs(limit=15)]
     todo_cnt = sum(1 for t in tasks if t["status"] == "todo")
     done_cnt = sum(1 for t in tasks if t["status"] == "done")
     mobile_sync: dict[str, str] = {}
@@ -359,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_pull = sub.add_parser("pull")
-    p_pull.add_argument("--url", default="http://127.0.0.1:5200")
+    p_pull.add_argument("--url", default="")
     p_pull.add_argument("--initial-hours", type=int, default=12)
     p_pull.add_argument("--max-sessions", type=int, default=20)
     p_pull.add_argument("--no-refresh", action="store_true")

@@ -4,7 +4,6 @@ import { getConfig } from "../config.js";
 import { closeAll } from "../db/manager.js";
 import { clearShardCache } from "../db/query-messages.js";
 import { clearSelfCache } from "../db/message-parser.js";
-import { saveAllBeforeRefresh } from "../db/recall-store.js";
 import { decryptAllDatabases } from "../db/db-decrypt.js";
 
 declare global {
@@ -17,7 +16,6 @@ export async function doRefresh(): Promise<{ ok: boolean; error?: string }> {
   globalThis.__wechatRefreshLock = true;
   try {
     const cfg = getConfig();
-    saveAllBeforeRefresh(cfg.dataDir);
     closeAll();
     clearShardCache();
     clearSelfCache();

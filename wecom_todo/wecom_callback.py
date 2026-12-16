@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import hmac
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -29,6 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 
+from bridge.http_client import address_in_use, port_conflict
 from .config import WeComConfig, get_default_inbox_db_path, load_wecom_config
 from .wecom_crypto import WXBizMsgCrypt, WeComCryptoError
 
@@ -534,7 +536,8 @@ class WeComInboxStore:
 
 
 class _WeComHTTPServer(ThreadingHTTPServer):
-    allow_reuse_address = True
+    allow_reuse_address = os.name != "nt"
+    allow_reuse_port = False
     daemon_threads = True
 
     def __init__(
@@ -553,10 +556,23 @@ class _WeComHTTPServer(ThreadingHTTPServer):
         self.wecom_crypt = crypt
         self.on_message = on_message
         self.quiet = quiet
-        super().__init__(server_address, handler_cls)
+        try:
+            super().__init__(server_address, handler_cls)
+        except OSError as exc:
+            if not address_in_use(exc):
+                raise
+            raise port_conflict(server_address[1], "wecom-callback", "/health") from exc
 
 
 class _WeComCallbackHandler(BaseHTTPRequestHandler):
+    timeout = 15
+
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionError, TimeoutError):
+            self.close_connection = True
+
     server: _WeComHTTPServer  # type: ignore[assignment]
 
     def log_message(self, format: str, *args: Any) -> None:
@@ -608,6 +624,7 @@ class _WeComCallbackHandler(BaseHTTPRequestHandler):
                 HTTPStatus.OK,
                 {
                     "ok": True,
+                    "service": "wecom-callback",
                     "mode": cfg.source_mode,
                     "inbox_count": self.server.inbox_store.count(),
                     "callback_path": cfg.callback_path,
@@ -918,7 +935,7 @@ def run_callback_server(
     print(f"  监听地址    : http://{cfg.callback_host}:{cfg.callback_port}")
     print(f"  官方回调    : GET/POST {cfg.callback_path}")
     print(f"  JSON Webhook: POST {cfg.webhook_json_path}")
-    print(f"  健康检查    : GET /health")
+    print("  健康检查    : GET /health")
     print(f"  加解密状态  : {crypto_status}")
     print(f"  本地收件箱  : {server.store.db_path}")
     print("  安全约束    : 严格只读被动接收，绝不代发消息。按 Ctrl+C 退出。")

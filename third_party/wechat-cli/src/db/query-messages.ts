@@ -16,6 +16,13 @@ import {
 import { saveMessages } from "./recall-store.js";
 import { loadContactMap } from "./query-contacts.js";
 
+// sql.js otherwise rounds WeChat's 64-bit server IDs before JSON serialization.
+function serverColumn(db: Database, table: string): string {
+  const columns = db.exec("SELECT name FROM pragma_table_info(?)", [table]);
+  return columns[0]?.values.some(([name]) => name === "server_id")
+    ? "CAST(server_id AS TEXT)" : "NULL";
+}
+
 let shardCache: Map<string, ReturnType<typeof buildShardIndex>> = new Map();
 
 export function clearShardCache() {
@@ -39,6 +46,7 @@ export async function getMessages(
     reverse?: boolean;
     startTime?: number;
     endTime?: number;
+    workbench?: boolean;
   } = {}
 ): Promise<Message[]> {
   const { keyword, limit = 50, offset = 0, reverse = true, startTime, endTime } = options;
@@ -68,7 +76,8 @@ export async function getMessages(
       fetchOffset,
       reverse,
       startTime,
-      endTime
+      endTime,
+      options.workbench
     );
     allMessages.push(...msgs);
   }
@@ -76,16 +85,16 @@ export async function getMessages(
   allMessages.sort((a, b) => a.seq - b.seq);
 
   if (targets.length > 1) {
-    const start = reverse ? Math.max(0, allMessages.length - limit - offset) : offset;
-    const result = allMessages.slice(start, start + limit);
-    await resolveSenderNames(dataDir, result);
-    saveMessages(talker, result);
+    const stop = reverse ? Math.max(0, allMessages.length - offset) : offset + limit;
+    const result = allMessages.slice(Math.max(0, stop - limit), stop);
+    await resolveSenderNames(dataDir, result, options.workbench);
+    if (!options.workbench) saveMessages(talker, result);
     return result;
   }
 
   const result = allMessages;
-  await resolveSenderNames(dataDir, result);
-  saveMessages(talker, result);
+  await resolveSenderNames(dataDir, result, options.workbench);
+  if (!options.workbench) saveMessages(talker, result);
   return result;
 }
 
@@ -154,14 +163,18 @@ async function queryMessages(
   offset: number,
   reverse: boolean,
   startTime?: number,
-  endTime?: number
+  endTime?: number,
+  workbench = false
 ): Promise<Message[]> {
   const order = reverse ? "DESC" : "ASC";
   const where = buildWhereClause(keyword, startTime, endTime);
 
-  const sql = `SELECT sort_seq, create_time, local_type, message_content, compress_content, status, source, packed_info_data
+  // Compressed message bodies can have SQLite storage class TEXT. Preserve the bytes.
+  const body = workbench ? "CAST(message_content AS BLOB), CAST(compress_content AS BLOB)"
+                         : "message_content, compress_content";
+  const sql = `SELECT sort_seq, create_time, local_type, ${body}, status, source, packed_info_data, ${serverColumn(db, tableName)}
          FROM "${tableName}" ${where.clause}
-         ORDER BY sort_seq ${order}
+         ORDER BY sort_seq ${order}, rowid ${order}
          LIMIT ? OFFSET ?`;
 
   try {
@@ -169,11 +182,12 @@ async function queryMessages(
     if (rows.length === 0) return [];
 
     const messages = await Promise.all(rows[0].values.map((row: unknown[]) =>
-      parseMessageRow(row, talker)
+      parseMessageRow(row, talker, workbench)
     ));
     if (reverse) messages.reverse();
     return messages;
   } catch {
+    if (workbench) throw new Error("Unable to read message page");
     return [];
   }
 }
@@ -214,7 +228,7 @@ async function searchInTable(
   limit: number,
   offset: number
 ): Promise<Message[]> {
-  const sql = `SELECT sort_seq, create_time, local_type, message_content, compress_content, status, source, packed_info_data
+  const sql = `SELECT sort_seq, create_time, local_type, message_content, compress_content, status, source, packed_info_data, ${serverColumn(db, tableName)}
                FROM "${tableName}"
                WHERE message_content LIKE ?
                ORDER BY sort_seq ASC
@@ -274,7 +288,7 @@ async function searchInTableAdvanced(
 
   const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
 
-  const sql = `SELECT sort_seq, create_time, local_type, message_content, compress_content, status, source, packed_info_data
+  const sql = `SELECT sort_seq, create_time, local_type, message_content, compress_content, status, source, packed_info_data, ${serverColumn(db, tableName)}
                FROM "${tableName}"
                ${where}
                ORDER BY sort_seq ASC
@@ -318,7 +332,7 @@ export async function getTimeline(
     for (const table of tables) {
       try {
         const rows = db.exec(
-          `SELECT sort_seq, create_time, local_type, message_content, compress_content, status, source, packed_info_data
+          `SELECT sort_seq, create_time, local_type, message_content, compress_content, status, source, packed_info_data, ${serverColumn(db, table)}
            FROM "${table}"
            WHERE create_time >= ? AND create_time <= ?
            ORDER BY create_time ASC

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import json
+from .json_files import read_object, write_json
 import os
 import secrets
 from dataclasses import dataclass, field, asdict
@@ -142,7 +142,8 @@ DEFAULT_TEMPLATES: list[dict[str, str]] = [
 
 def ensure_data_dirs() -> None:
     for d in (DATA_DIR, BUNDLES_DIR, INCOMING_DIR, RESULTS_DIR, LOGS_DIR):
-        d.mkdir(parents=True, exist_ok=True)
+        if not d.is_dir():
+            d.mkdir(parents=True, exist_ok=True)
 
 
 def get_or_create_ipc_token() -> str:
@@ -167,11 +168,7 @@ class BridgeConfig:
         self.load()
 
     def load(self) -> None:
-        if self.path.exists():
-            try:
-                self.data = json.loads(self.path.read_text(encoding="utf-8"))
-            except Exception:
-                self.data = {}
+        self.data = read_object(self.path)
         self._apply_defaults()
 
     def _apply_defaults(self) -> None:
@@ -212,10 +209,7 @@ class BridgeConfig:
 
     def save(self) -> None:
         ensure_data_dirs()
-        self.path.write_text(
-            json.dumps(self.data, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        write_json(self.path, self.data, settings=True, newline=False)
 
     @property
     def ipc_port(self) -> int:
@@ -335,7 +329,4 @@ def write_runtime_info(project_root: Path, port: int, token: str, python_exe: st
         "incoming_dir": str(INCOMING_DIR.resolve()),
         "pid": os.getpid(),
     }
-    RUNTIME_INFO_PATH.write_text(
-        json.dumps(info, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    write_json(RUNTIME_INFO_PATH, info, newline=False)

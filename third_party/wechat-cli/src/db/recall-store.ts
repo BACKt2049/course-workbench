@@ -2,8 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { PACKAGE_ROOT } from "../config.js";
 import type { Message } from "./models.js";
-import { getConnection } from "./manager.js";
-import { listMsgTables, md5 } from "./message-parser.js";
 
 const BUFFER_TTL_MS = 5 * 60 * 1000;
 
@@ -116,80 +114,4 @@ export function findRecalledMessage(
   }
 
   return best;
-}
-
-export async function saveAllBeforeRefresh(dataDir: string): Promise<void> {
-  try {
-    const { buildShardIndex } = await import("./manager.js");
-    const shards = await buildShardIndex(dataDir);
-    for (const shard of shards) {
-      try {
-        const db = await getConnection(shard.filePath);
-        const tables = listMsgTables(db);
-        const talkerReverse = new Map<string, string>();
-        try {
-          const n2i = db.exec("SELECT user_name FROM Name2Id");
-          if (n2i.length > 0) {
-            for (const r of n2i[0].values) {
-              const name = String(r[0]);
-              talkerReverse.set(`Msg_${md5(name)}`, name);
-            }
-          }
-        } catch { /* ignore */ }
-
-        for (const tableName of tables) {
-          const talker = talkerReverse.get(tableName) || tableName;
-          const cutoff = Math.floor((Date.now() - BUFFER_TTL_MS) / 1000);
-          try {
-            const rows = db.exec(
-              `SELECT sort_seq, create_time, local_type, message_content, status FROM "${tableName}" WHERE create_time > ? ORDER BY create_time DESC LIMIT 200`,
-              [cutoff]
-            );
-            if (rows.length === 0) continue;
-            const existing = buffer.get(talker) || [];
-            const existingSeqs = new Set(existing.map(m => m.seq));
-            for (const r of rows[0].values) {
-              const seq = Number(r[0]);
-              if (existingSeqs.has(seq)) continue;
-              const localType = Number(r[2]) & 0xFFFF;
-              if (localType === 10000 || localType === 10002) continue;
-              const status = Number(r[4]) || 0;
-              let content = "";
-              const raw = r[3];
-              if (raw instanceof Uint8Array || Buffer.isBuffer(raw)) {
-                try {
-                  const { decodeMessageContent } = await import("./codec.js");
-                  content = await decodeMessageContent(Buffer.from(raw));
-                } catch { content = ""; }
-              } else if (raw != null) {
-                content = String(raw);
-              }
-              const isChatRoom = talker.endsWith("@chatroom");
-              let sender = "";
-              let isSelf = status === 2;
-              if (isChatRoom && content) {
-                const split = content.split(":\n", 2);
-                if (split.length === 2) {
-                  sender = split[0];
-                  content = split[1];
-                  isSelf = false;
-                }
-              }
-              if (!sender) sender = talker;
-              existing.push({
-                seq,
-                time: Number(r[1]) * 1000,
-                type: localType,
-                content,
-                sender,
-                isSelf,
-              });
-            }
-            buffer.set(talker, existing);
-          } catch { /* ignore */ }
-        }
-      } catch { /* ignore */ }
-    }
-  } catch { /* ignore */ }
-  evict();
 }

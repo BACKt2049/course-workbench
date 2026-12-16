@@ -1,0 +1,2 @@
+# macOS launchers must keep Unix LF endings (checked out as LF on Windows too)
+*.command text eol=lf

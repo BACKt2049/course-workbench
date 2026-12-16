@@ -11,12 +11,12 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-if str(PROJECT_ROOT) not in sys.path:
+if str(PROJECT_ROOT := Path(__file__).resolve().parents[1]) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from bridge.updater import (
@@ -91,7 +91,7 @@ class _MockGitHubServer:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.port = self.server.server_address[1]
         self.base_url = f"http://127.0.0.1:{self.port}"
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         self.thread.start()
 
     def close(self) -> None:
@@ -339,31 +339,29 @@ class UpdaterIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             remote = base / "remote.git"
-            seed = base / "seed"
             work = base / "work"
             remote.mkdir()
-            seed.mkdir()
 
             _run_git(remote, "init", "--bare", "-b", "main")
-            _run_git(seed, "init", "-b", "main")
-            _run_git(seed, "config", "user.email", "tester@example.com")
-            _run_git(seed, "config", "user.name", "Tester")
-            (seed / "app.py").write_text("VER = 1\n", encoding="utf-8")
-            (seed / "requirements.txt").write_text("PySide6>=6.6.0\n", encoding="utf-8")
-            _run_git(seed, "add", ".")
-            _run_git(seed, "commit", "-m", "init")
-            _run_git(seed, "remote", "add", "origin", str(remote))
-            _run_git(seed, "push", "-u", "origin", "main")
+
+            # Import two synthetic snapshots into the temporary bare remote.
+            # This fixture needs no working tree, Git identity or commit hooks.
+            def snapshot(version, extra=""):
+                data = (f"commit refs/heads/main\ncommitter Tester <tester@example.com> {1700000000+version} +0000\n"
+                        f"data 2\nv{version}\n")
+                if version == 2:
+                    data += "from refs/heads/main^0\n"
+                for name, body in (("app.py", f"VER = {version}\n"),
+                                   ("requirements.txt", "PySide6>=6.6.0\n" + extra)):
+                    data += f"M 100644 inline {name}\ndata {len(body)}\n{body}\n"
+                subprocess.run(["git", "fast-import", "--quiet"], cwd=remote, input=data.encode(), check=True)
+
+            snapshot(1)
 
             _run_git(base, "clone", str(remote), str(work))
             self.assertEqual(detect_install_mode(work), "git")
 
-            # Push a new commit to remote
-            (seed / "app.py").write_text("VER = 2\n", encoding="utf-8")
-            (seed / "requirements.txt").write_text("PySide6>=6.6.0\ncryptography>=42.0.0\n", encoding="utf-8")
-            _run_git(seed, "add", ".")
-            _run_git(seed, "commit", "-m", "v2")
-            _run_git(seed, "push", "origin", "main")
+            snapshot(2, "cryptography>=42.0.0\n")
 
             # Dirty working copy must refuse to overwrite
             (work / "local_notes.txt").write_text("untracked\n", encoding="utf-8")
@@ -380,7 +378,8 @@ class UpdaterIntegrationTests(unittest.TestCase):
             self.assertTrue(clean_res["requirements_changed"])
             self.assertEqual((work / "app.py").read_text(encoding="utf-8"), "VER = 2\n")
 
-    def test_cli_check_and_force_zip_json(self) -> None:
+    @patch("bridge.updater._default_current_version", return_value="3.1.1")
+    def test_cli_check_and_force_zip_json(self, _version) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             raw_zip, sha256 = _make_zip_bytes({"repo-3.2.0/hello.txt": b"world"})

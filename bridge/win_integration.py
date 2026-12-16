@@ -44,10 +44,6 @@ except ImportError:  # pragma: no cover
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 SW_RESTORE = 9
 SW_SHOW = 5
-VK_CONTROL = 0x11
-VK_V = 0x56
-KEYEVENTF_KEYUP = 0x0002
-
 SHARE_TARGET_PACKAGE_NAME = "WeChatAgentBridge.ShareTarget"
 SENDTO_SHORTCUT_NAME = "发送到 WeChat Agent Bridge.lnk"
 
@@ -281,15 +277,6 @@ def bring_window_to_front(hwnd: int) -> bool:
         return False
 
 
-def send_ctrl_v() -> None:
-    user32 = ctypes.windll.user32
-    time.sleep(0.18)
-    user32.keybd_event(VK_CONTROL, 0, 0, 0)
-    user32.keybd_event(VK_V, 0, 0, 0)
-    user32.keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0)
-    user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
-
-
 def focus_or_launch_desktop_app(
     *,
     process_name: str = "",
@@ -320,20 +307,6 @@ def focus_or_launch_desktop_app(
         return False, f"拉起应用失败: {exc}"
 
 
-def open_folder_in_explorer(path: str | Path) -> None:
-    p = Path(path)
-    if p.is_file():
-        subprocess.Popen(["explorer.exe", "/select,", str(p.resolve())])
-    elif p.exists():
-        subprocess.Popen(["explorer.exe", str(p.resolve())])
-
-
-def open_file_default(path: str | Path) -> None:
-    p = Path(path)
-    if p.exists():
-        os.startfile(str(p.resolve()))  # type: ignore[attr-defined]
-
-
 def get_sendto_shortcut_path() -> Path:
     appdata = os.environ.get("APPDATA", "")
     return Path(appdata) / "Microsoft" / "Windows" / "SendTo" / SENDTO_SHORTCUT_NAME
@@ -341,39 +314,6 @@ def get_sendto_shortcut_path() -> Path:
 
 def is_sendto_installed() -> bool:
     return get_sendto_shortcut_path().exists()
-
-
-def install_sendto_shortcut(project_root: Path, python_exe: str) -> tuple[bool, str]:
-    """Install a Windows Explorer right-click 'Send To' shortcut (no Admin required)."""
-    try:
-        import win32com.client
-
-        lnk_path = get_sendto_shortcut_path()
-        lnk_path.parent.mkdir(parents=True, exist_ok=True)
-        pythonw = Path(python_exe).with_name("pythonw.exe")
-        target_exe = str(pythonw if pythonw.exists() else Path(python_exe))
-        script = str((project_root / "run.py").resolve())
-
-        shell = win32com.client.Dispatch("WScript.Shell")
-        shortcut = shell.CreateShortCut(str(lnk_path))
-        shortcut.TargetPath = target_exe
-        shortcut.Arguments = f'"{script}" --ingest'
-        shortcut.WorkingDirectory = str(project_root.resolve())
-        shortcut.Description = "转发文件或微信归档到 WeChat Agent Bridge"
-        shortcut.Save()
-        return True, f"已添加到 Windows 右键「发送到」菜单：{lnk_path}"
-    except Exception as exc:
-        return False, f"安装右键「发送到」失败：{exc}"
-
-
-def remove_sendto_shortcut() -> tuple[bool, str]:
-    lnk_path = get_sendto_shortcut_path()
-    try:
-        if lnk_path.exists():
-            lnk_path.unlink()
-        return True, "已移除 Windows 右键「发送到」快捷方式"
-    except Exception as exc:
-        return False, f"移除失败：{exc}"
 
 
 def is_developer_mode_enabled() -> bool:

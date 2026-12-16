@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import sys
 import tempfile
@@ -10,8 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-if str(PROJECT_ROOT) not in sys.path:
+if str(PROJECT_ROOT := Path(__file__).resolve().parents[1]) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from bridge.hybrid_worker import (
@@ -23,7 +23,6 @@ from bridge.hybrid_worker import (
 )
 from bridge.storage import InboxStore
 from qq_todo.qq_protobuf import encode_simple_pb40800
-from qq_todo.qq_source import QQSourceManager
 from qq_todo.storage import TodoStore as QQTodoStore
 from wecom_todo.config import WeComConfig
 from wecom_todo.wecom_source import WeComMessageSource
@@ -149,7 +148,7 @@ class StorageMultiPlatformTests(unittest.TestCase):
             self.assertEqual(t_qq.source_platform, "qq")
             self.assertEqual(t_man.source_platform, "manual")
 
-            # Build standalone qq_todo DB with 1 duplicate, 1 new pending, 1 new done
+            # Build standalone qq_todo DB with 1 same-title independent source, 1 new pending, 1 new done
             qq_db = root / "qq_inbox.db"
             qq_store = QQTodoStore(db_path=qq_db)
             qq_store.upsert_ai_task(
@@ -176,7 +175,7 @@ class StorageMultiPlatformTests(unittest.TestCase):
             qq_store.set_task_status(done_item["id"], "done")
 
             imported1 = store.import_from_qq_store(qq_db)
-            self.assertEqual(imported1, 2)
+            self.assertEqual(imported1, 3)
             # Second import must deduplicate cleanly
             imported2 = store.import_from_qq_store(qq_db)
             self.assertEqual(imported2, 0)
@@ -189,6 +188,182 @@ class StorageMultiPlatformTests(unittest.TestCase):
 
 
 class HybridWorkerTests(unittest.TestCase):
+    def authorize(self, store, provider, path):
+        from bridge import providers
+        with store.service.transaction() as db, patch("bridge.providers.time.time", return_value=1):
+            providers.configure(db, provider, dict(account_key=providers.digest(str(path)),mode="all"),0)
+
+    def test_onebot_partial_group_retry_preserves_shared_and_group_watermarks(self):
+        from qq_todo.qq_onebot_client import QQOneBotClient
+        from qq_todo.qq_source import QQSourceManager
+
+        now = int(time.time())
+        peer_times = {101: now - 500, 202: now - 500}
+        offline = set()
+        canary = "sensitive-credential-and-path"
+
+        def onebot(endpoint, payload):
+            if endpoint == "/get_login_info":
+                return {"user_id": "fixture"}
+            if endpoint == "/get_group_list":
+                return [dict(group_id=k, group_name=canary) for k in peer_times]
+            self.assertEqual(endpoint, "/get_group_msg_history")
+            peer = payload["group_id"]
+            if peer in offline:
+                raise TimeoutError(canary)
+            stamp = peer_times[peer]
+            return {"messages": [dict(time=stamp, message_id=f"{peer}-{stamp}",
+                                      user_id=7, message="请在周五前提交实验报告")]}
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(QQOneBotClient, "_call_readonly", side_effect=onebot):
+            root = Path(tmp)
+            wm = root / "watermarks.json"
+            store = InboxStore(root / "inbox.db")
+            self.authorize(store, "qq", "fixture")
+            manager = QQSourceManager(dict(qq_source_mode="onebot"))
+
+            def cycle():
+                return run_hybrid_cycle(store, sources=["qq"], hybrid_cfg={}, worker_cfg={},
+                                        qq_manager=manager, qq_watermarks_path=wm,
+                                        llm_fn=lambda *a, **k: {"tasks": []})
+
+            self.assertTrue(cycle()["ok"])
+            before = wm.read_bytes()
+            self.assertEqual(json.loads(before)["groups"]["202"], now - 500)
+            peer_times.update({101: now, 202: now - 300})
+            offline.add(202)
+            partial = cycle()
+            self.assertFalse(partial["ok"])
+            self.assertTrue(partial["partial_failure"])
+            self.assertEqual((partial["status"], partial["failed_count"]), ("partial", 1))
+            self.assertEqual(partial["qq"]["fetched_count"], 1)
+            self.assertEqual(partial["qq"]["failures"], ["group_history[2]: TimeoutError"])
+            self.assertNotIn(canary, partial["summary"])
+            log = store.list_sync_logs()[0]
+            self.assertEqual(log.status, "error")
+            self.assertIn("TimeoutError", log.summary)
+            self.assertNotIn(canary, log.summary)
+            self.assertEqual(wm.read_bytes(), before)
+            with store._connect() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM source_events").fetchone()[0], 3)
+
+            offline.add(101)
+            failed = cycle()
+            self.assertEqual((failed["status"], failed["failed_count"]), ("failed", 2))
+            self.assertFalse(failed["partial_failure"])
+            self.assertEqual(wm.read_bytes(), before)
+
+            # The delayed peer is older than the normal 60s overlap. A shared advance would lose it.
+            offline.clear()
+            recovered = cycle()
+            self.assertTrue(recovered["ok"], recovered)
+            self.assertEqual(json.loads(wm.read_bytes())["groups"], {"101": now, "202": now - 300})
+            with store._connect() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM source_events").fetchone()[0], 4)
+
+    def test_onebot_failed_probe_reports_code_without_url_or_credentials(self):
+        from urllib.error import HTTPError
+        from qq_todo.qq_onebot_client import QQOneBotClient
+        from qq_todo.qq_source import QQSourceManager
+
+        error = HTTPError("http://localhost/?key=canary", 401, "canary", {}, None)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(QQOneBotClient, "_call_readonly", side_effect=error):
+            root = Path(tmp)
+            wm = root / "cursor.json"
+            store = InboxStore(root / "inbox.db")
+            result = run_hybrid_cycle(store, sources=["qq"], hybrid_cfg={}, worker_cfg={},
+                                      qq_manager=QQSourceManager(dict(qq_source_mode="onebot")),
+                                      qq_watermarks_path=wm)
+            self.assertEqual(result["status"], "failed")
+            self.assertIn("qq_probe: HTTP 401", result["summary"])
+            self.assertNotIn("canary", str(result))
+            self.assertFalse(wm.exists())
+
+    def test_onebot_private_failure_and_standalone_cursor(self):
+        from bridge.providers import digest
+        from qq_todo.auto_todo_worker import QQAutoTodoWorker
+        from qq_todo.qq_onebot_client import QQOneBotClient
+        from qq_todo.qq_source import QQSourceManager
+
+        now = int(time.time())
+        manager = QQSourceManager(dict(qq_source_mode="onebot", onebot=dict(include_private_chats=True)))
+        replies = {"/get_login_info": {"user_id": "fixture"}, "/get_group_list": [{"group_id": 1}],
+                   "/get_group_msg_history": {"messages": [dict(time=now, message_id=9, message="收到")]},
+                   "/get_friend_list": [{"user_id": 11}], "/get_friend_msg_history": None}
+
+        def onebot(endpoint, payload):
+            return replies[endpoint]
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(QQOneBotClient, "_call_readonly", side_effect=onebot):
+            root = Path(tmp)
+            store = InboxStore(root / "inbox.db")
+            self.authorize(store, "qq", "fixture")
+            local = QQTodoStore(root / "qq.db")
+            cursor = "last_message_ts:" + digest("fixture") + "-1"
+            local.set_sync_meta(cursor, now - 600)
+            worker = QQAutoTodoWorker({}, local, source_manager=manager)
+            with patch("bridge.storage.InboxStore", return_value=store):
+                result = worker.run_once()
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["failures"], ["private_history[1]: ValueError"])
+                self.assertEqual(int(local.get_sync_meta(cursor)), now - 600)
+                del replies["/get_friend_list"]
+                self.assertEqual(worker.run_once()["failures"], ["private_list: KeyError"])
+                replies["/get_friend_list"] = []
+                self.assertTrue(worker.run_once()["ok"])
+                self.assertEqual(int(local.get_sync_meta(cursor)), now)
+
+    def test_wecom_partial_drop_and_db_preserve_history_request(self):
+        from bridge import providers
+        from datetime import date
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wm = root / "wecom.json"
+            store = InboxStore(root / "inbox.db")
+            drop = root / "drop"
+            drop.mkdir()
+            bad = drop / "canary-secret.json"
+            bad.write_text("{", encoding="utf-8")
+            (drop / "valid.json").write_text(json.dumps(dict(messages=[
+                dict(chat_id="team", msg_id="m1", content="请在周五前提交实验报告", timestamp=int(time.time()))
+            ])), encoding="utf-8")
+            src = WeComMessageSource(WeComConfig(source_mode="auto", drop_dir=str(drop),
+                wxwork_data_dir=str(root / "missing-canary-secret"), inbox_db_path=str(root / "callback.db")))
+            account = providers.adapter_account("wecom", src, {})
+            today = date.today().isoformat()
+            with store.service.transaction() as db:
+                providers.configure(db, "wecom", dict(account_key=account, conversations=[
+                    dict(talker="team", history=[today, today])]), 0)
+
+            def cycle():
+                return run_hybrid_cycle(store, sources=["wecom"], hybrid_cfg={}, worker_cfg={},
+                                        wecom_source=src, wecom_watermarks_path=wm,
+                                        llm_fn=lambda *a, **k: {"tasks": []})
+
+            result = cycle()
+            self.assertEqual((result["status"], result["failed_count"]), ("partial", 2), result)
+            self.assertEqual(result["wecom"]["fetched_count"], 1)
+            self.assertIn("JSONDecodeError", result["summary"])
+            self.assertIn("FileNotFoundError", result["summary"])
+            self.assertNotIn("canary-secret", result["summary"])
+            self.assertFalse(wm.exists())
+            with store._connect() as db:
+                self.assertTrue(providers.scope(db, "wecom", account)[1]["team"]["policy"]["history"])
+            bad.write_text("[]", encoding="utf-8")
+            data = Path(src.config.wxwork_data_dir)
+            data.mkdir()
+            db = sqlite3.connect(data / "message.db")
+            try:
+                db.execute("CREATE TABLE messages(msg_id, conv_id, sender_id, create_time, content)")
+            finally:
+                db.close()
+            self.assertTrue(cycle()["ok"])
+            self.assertTrue(wm.exists())
+            with store._connect() as db:
+                self.assertFalse(providers.scope(db, "wecom", account)[1]["team"]["policy"]["history"])
+                self.assertEqual(db.execute("SELECT count(*) FROM source_events").fetchone()[0], 1)
+
     def test_hybrid_config_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "hybrid_sources.json"
@@ -216,6 +391,7 @@ class HybridWorkerTests(unittest.TestCase):
             _build_plain_qq_db(qq_db, now_ts)
 
             store = InboxStore(db_path=root / "inbox.db")
+            self.authorize(store,"qq",qq_db)
             wm_path = root / "qq_hybrid_watermarks.json"
             hybrid_cfg = {
                 "wechat_enabled": True,
@@ -345,6 +521,7 @@ class HybridWorkerTests(unittest.TestCase):
                 "qq_db_path": str(qq_db),
             }
 
+            self.authorize(store,"qq",qq_db)
             # Case 1: WeChat offline, QQ healthy -> QQ still succeeds!
             def offline_wechat(cfg, *, store, **kwargs):
                 return {"ok": False, "error": "wechat-cli 5200 离线"}
@@ -499,6 +676,8 @@ class HybridWorkerTests(unittest.TestCase):
                     ]
                 }
 
+            self.authorize(store,"qq",qq_db)
+            self.authorize(store,"wecom",drop_dir)
             worker = HybridAutoTodoWorker(
                 store=store,
                 worker_cfg=worker_cfg,
@@ -637,16 +816,14 @@ class HybridWorkerTests(unittest.TestCase):
         from wecom_todo.config import save_wecom_config
 
         with tempfile.TemporaryDirectory(prefix="hybrid_wecom_preserve_") as tmp:
-            with patch.dict(
-                os.environ,
-                {
+            with patch.object(os, "environ",
+                {**os.environ,
                     "WECOM_TODO_HOME": tmp,
                     "WECOM_SOURCE_MODE": "",
                     "WECOM_CALLBACK_HOST": "",
                     "WECOM_CALLBACK_PORT": "",
                     "WECOM_UIA_ENABLED": "",
                 },
-                clear=False,
             ):
                 custom = WeComConfig(
                     source_mode="callback",

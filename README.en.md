@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/OS-Windows%2010%2F11%20%7C%20macOS%20(Apple%20Silicon)-0078d4?style=flat-square" alt="Windows 10/11 & macOS Apple Silicon" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/Mode-Hybrid%20%7C%20WeChat%20%7C%20QQ%20%7C%20WeCom-2563eb?style=flat-square" alt="3-in-1 Hybrid WeChat QQ WeCom" />
-  <img src="https://img.shields.io/badge/UI-PySide6%20%C2%B7%206%20Skins-8b5cf6?style=flat-square" alt="PySide6 6 Skins" />
+  <img src="https://img.shields.io/badge/UI-PySide6%20%C2%B7%207%20Skins-8b5cf6?style=flat-square" alt="PySide6 7 Skins" />
   <img src="https://img.shields.io/badge/Updater-GitHub%20One--Click-f59e0b?style=flat-square" alt="GitHub Auto Updater" />
 </p>
 
@@ -19,10 +19,14 @@
 
 </div>
 
+> **Development build 4.0.0-dev.** [Beiyang Workbench](docs/北洋工作台4.0-实施计划与交接.md#40-使用与验收记录) now runs in the desktop app and floating widget. [Back up your data](docs/工作台升级与验收.md#正式切换和回退) before starting `python run.py --app hybrid --mode both`. Existing theme choices are preserved. The v3.1 links below refer to an earlier release.
+>
+> Choose conversations per account under **来源与规则**. The initial selection is empty. History requires an explicit date range. [Preview the dashboard](docs/assets/beiyang4_today.png) and [review a handoff](docs/assets/beiyang4_handoff.png). Chat adapters are read-only. Review and send the prefilled Codex prompt yourself. Accepting a file and delivering it are separate steps.
+
 ---
 
 > 👋 **Welcome to v3.1 — WeChat + QQ + WeCom 3-in-1!**
-> Whether you're juggling dozens of WeChat and QQ campus/class groups or drowning in Enterprise WeChat (WeCom) project channels during work and internships, important deadlines get buried under "+1 / Received" replies fast. Built to stay **100% local, strictly read-only, and MIT open-source**, **v3.1** unifies **WeChat + QQ + WeCom** inside one repository — with 4 launch modes, **6 synchronized themes** (including the new **WeCom Indigo**), an always-on-top floating mini-widget, and a **built-in GitHub one-click safe updater**.
+> Whether you're juggling dozens of WeChat and QQ campus/class groups or drowning in Enterprise WeChat (WeCom) project channels during work and internships, important deadlines get buried under "+1 / Received" replies fast. Built to stay **100% local, strictly read-only, and MIT open-source**, **v3.1** unifies **WeChat + QQ + WeCom** inside one repository — with 4 launch modes, **7 synchronized themes** (including **Peiyang Blue**), an always-on-top floating mini-widget, and a **built-in GitHub one-click safe updater**.
 
 ---
 
@@ -73,7 +77,7 @@ https://github.com/user-attachments/assets/7730e0b4-52b3-4a2e-9af7-6ffc2c8d52cc
 | 🔒 **100% Read-Only · Zero Send APIs** | Account ban risks, cloud privacy leaks, or C-compiler headaches | **WeChat 4.x local decoder** + **pure-Python SQLCipher 4 QQ reader / read-only OneBot 11** + **compliant WeCom pathways** — zero third-party logins, zero DLL injection |
 | 🔄 **GitHub Safe One-Click Updater** | Manual re-downloads or risking `.env` / DB overwrites | Silent startup version check, in-app update button, CLI `--check-update` / `--update`, and `检查更新并一键更新.bat` — works for both **Git clones** and **Release ZIPs** |
 | 🤖 **Multi-LLM Engine** | Long group threads; need offline privacy or ultrabook speed | Switch seamlessly between local **Ollama / LM Studio / vLLM** (30s auto VRAM release) and **DeepSeek / OpenAI-compatible APIs** |
-| 🎨 **6 Synchronized Skins & 3 Views** | Visual fatigue and switching windows constantly | **Obsidian Jade / Porcelain Mist / Aurora Cyber / Warm Paper / QQ Midnight / WeCom Indigo (`企微靛蓝`)** synced across Desktop Studio, Floating Mini-Widget, and Edge Pill with `All / WeChat / QQ / WeCom` filters |
+| 🎨 **7 Synchronized Skins & 3 Views** | Visual fatigue and switching windows constantly | **Peiyang Blue / Obsidian Jade / Porcelain Mist / Aurora Cyber / Warm Paper / QQ Midnight / WeCom Indigo (`企微靛蓝`)** synced across Desktop Studio, Floating Mini-Widget, and Edge Pill with `All / WeChat / QQ / WeCom` filters |
 | ⏰ **Smart Lead-Time & DIY** | Spotting deadlines on the due date is too late | Auto-pins competitions/projects/reports **7 days early** and exams/reviews **3 days early**; ships with **14 native WeChat MCP tools** & isolated port-`5201` **HTTPS mobile PWA sync** |
 
 ---
@@ -106,14 +110,19 @@ Upgrade cleanly without touching your tasks or API keys:
 
 ---
 
-## 🎨 6 Synchronized Skins & 3 Form Factors
+## 🎨 7 Synchronized Skins & 3 Form Factors
+
+Choose **天津大学 · 北洋蓝** under **界面风格** to update the desktop, [widget](docs/assets/tju_widget.png) and edge pill together. Existing profiles retain their saved theme.
+
+Open **本地 Web 工作台** for the [calendar](docs/assets/tju_web.png). Blue dots show plans and start dates. Red dots show deadlines. Select a date, then an event to see its task. The mobile client supports [light](docs/assets/tju_phone.png) and [dark](docs/assets/tju_phone_dark.png) modes. The previews use sample tasks and [local assets](bridge/tju/README.md).
 
 <div align="center">
-  <img src="docs/assets/v3_hybrid_preview.png" alt="WeChat + QQ + WeCom Agent Bridge v3.1 3-in-1 Desktop Studio Preview" width="900" />
+  <img src="docs/assets/tju_desktop.png" alt="Peiyang Blue desktop preview" width="900" />
 </div>
 
 | Skin | Palette | Best For |
 | :--- | :--- | :--- |
+| **Tianjin University · Peiyang Blue** | Blue masthead, campus roofline and white cards | Default for new WeChat and hybrid profiles |
 | **Obsidian Jade** | Deep charcoal + emerald accents | Late-night coding & dark setups |
 | **Porcelain Mist** | Crisp morning white + mint green | Bright daytime study & crisp legibility |
 | **Aurora Cyber** | Midnight indigo + neon cyan | Dual-monitor desk aesthetic |
@@ -140,7 +149,7 @@ flowchart LR
     DEC --> WEB["Local Web Analytics<br/>http://127.0.0.1:5200"]
 
     HYBRID -->|Dedupe · Source Tags · Lead-Time| DB[("Unified SQLite Inbox<br/>~/.wechat-agent-bridge/inbox.db")]
-    DB <--> UI["PySide6 Desktop / Floating Widget / Edge Pill<br/>Hybrid · WeChat · QQ · WeCom · 6 Skins"]
+    DB <--> UI["PySide6 Desktop / Floating Widget / Edge Pill<br/>Hybrid · WeChat · QQ · WeCom · 7 Skins"]
     UPD["GitHub Auto-Checker & Safe Updater<br/>bridge/updater.py"] <--> UI
     DB -.->|Isolated Port 5201<br/>To-Dos ONLY| MOBILE["Optional: Mobile HTTPS PWA Sync"]
 ```
@@ -190,7 +199,7 @@ pip install -r requirements.txt
 python3 run.py --app hybrid --mode both
 ```
 
-- **Works natively on macOS**: Full PySide6 Desktop Studio, 6 synchronized themes, Floating Mini-Widget & Edge Pill, **one-click manual paste & file import (`.txt/.json/.csv/.md`) for WeChat / QQ / WeCom** with AI + offline rule extraction, local Ollama (auto-detects Apple Silicon `/opt/homebrew/bin/ollama`) or DeepSeek/OpenAI APIs, WeCom Callback Gateway & `wecom_drop`, read-only QQ OneBot 11, and GitHub safe one-click updates.
+- **Works natively on macOS**: Full PySide6 Desktop Studio, 7 synchronized themes, Floating Mini-Widget & Edge Pill, **one-click manual paste & file import (`.txt/.json/.csv/.md`) for WeChat / QQ / WeCom** with AI + offline rule extraction, local Ollama (auto-detects Apple Silicon `/opt/homebrew/bin/ollama`) or DeepSeek/OpenAI APIs, WeCom Callback Gateway & `wecom_drop`, read-only QQ OneBot 11, and GitHub safe one-click updates.
 - **Windows-only features**: Bundled PC WeChat 4.x local SQLCipher decoder (`wechat-cli`) and Windows SendTo / ShareTarget extensions.
 
 ---
@@ -199,7 +208,7 @@ python3 run.py --app hybrid --mode both
 
 | Module | Role | DIY Ideas |
 | :--- | :--- | :--- |
-| `bridge/desktop_todo_app.py` | 3-in-1 Studio, Floating Widget, Edge Pill & 6 skins | Add a 7th custom skin or quick-action cards |
+| `bridge/desktop_todo_app.py` | 3-in-1 Studio, Floating Widget, Edge Pill & 7 skins | Add a custom skin or quick-action cards |
 | `bridge/hybrid_worker.py` | 3-way WeChat + QQ + WeCom orchestrator & deduplication | Plug in Feishu, DingTalk, or email as a 4th source |
 | `wecom_todo/` | `WXBizMsgCrypt` callback gateway, local reader, `wecom_drop` & paste parser | Connect n8n webhooks or custom workplace filters |
 | `qq_todo/` | Pure-Python SQLCipher 4 reader, QQNT parser & read-only OneBot 11 | Extend attachment parsing or custom group allowlists |

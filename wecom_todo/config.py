@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import json
+from bridge.json_files import read_object, write_json
 import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -336,14 +336,7 @@ def load_wecom_config(
 ) -> WeComConfig:
     """Load `WeComConfig` from `wecom_config.json` and overlay `WECOM_*` environment variables."""
     cfg_path = Path(path).expanduser() if path is not None else get_wecom_config_path()
-    merged: dict[str, Any] = {}
-    if cfg_path.is_file():
-        try:
-            raw = json.loads(cfg_path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                merged.update(raw)
-        except Exception:
-            pass
+    merged = read_object(cfg_path)
 
     if apply_env:
         for env_key, field_name, kind in _ENV_FIELD_MAP:
@@ -376,12 +369,5 @@ def save_wecom_config(
 ) -> Path:
     """Atomically persist `WeComConfig` to `wecom_config.json`."""
     cfg_path = Path(path).expanduser() if path is not None else get_wecom_config_path()
-    cfg_path.parent.mkdir(parents=True, exist_ok=True)
     normalized = cfg if isinstance(cfg, WeComConfig) else WeComConfig.from_dict(cfg)
-    tmp_path = cfg_path.with_name(f".{cfg_path.name}.{os.getpid()}.tmp")
-    tmp_path.write_text(
-        json.dumps(normalized.to_dict(), ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    os.replace(tmp_path, cfg_path)
-    return cfg_path
+    return write_json(cfg_path, normalized.to_dict(), settings=True)

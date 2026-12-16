@@ -16,22 +16,15 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from bridge.http_client import opener_for_url as _opener_for_url
 from typing import Any
 
+from bridge.source_status import FetchBatch, error_kind
 from .qq_source import QQMessage
 
-_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
 _CQ_CODE_RE = re.compile(r"\[CQ:([a-zA-Z0-9_\-]+)(?:,([^\]]*))?\]")
 
 
-def _opener_for_url(url: str) -> urllib.request.OpenerDirector:
-    try:
-        host = (urllib.parse.urlparse(str(url or "")).hostname or "").strip().lower()
-    except Exception:
-        host = ""
-    if host in _LOCAL_HOSTS:
-        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    return urllib.request.build_opener()
 
 
 def _parse_cq_params(raw_params: str) -> dict[str, str]:
@@ -89,7 +82,7 @@ def parse_onebot_message_text(message: Any, raw_message: str = "") -> str:
                     prompt = str(obj.get("prompt") or "").strip() if isinstance(obj, dict) else ""
                     if prompt:
                         parts.append(prompt)
-                except Exception:
+                except json.JSONDecodeError:
                     pass
             elif seg_type == "forward":
                 parts.append("[合并转发]")
@@ -178,8 +171,7 @@ class QQOneBotClient:
             if data.get("status") == "failed" or (
                 "retcode" in data and int(data.get("retcode") or 0) not in (0, 1)
             ):
-                msg = str(data.get("message") or data.get("wording") or f"retcode={data.get('retcode')}")
-                raise RuntimeError(f"OneBot 接口返回错误：{msg}")
+                raise RuntimeError("OneBot 接口返回错误")
             return data.get("data")
         return data
 
@@ -187,14 +179,14 @@ class QQOneBotClient:
         """List joined QQ groups via `/get_group_list`."""
         data = self._call_readonly("/get_group_list", {})
         if not isinstance(data, list):
-            return []
+            raise ValueError("OneBot 群列表格式错误")
         groups: list[dict[str, Any]] = []
         for item in data:
             if not isinstance(item, dict):
-                continue
+                raise ValueError("OneBot 群信息格式错误")
             gid = str(item.get("group_id") or "").strip()
             if not gid:
-                continue
+                raise ValueError("OneBot 群信息缺少标识")
             groups.append(
                 {
                     "group_id": gid,
@@ -204,24 +196,38 @@ class QQOneBotClient:
             )
         return groups
 
+    def list_friends(self) -> list[dict[str, Any]]:
+        if not self.include_private_chats:
+            return []
+        friends = self._call_readonly("/get_friend_list", {})
+        if not isinstance(friends, list) or any(not isinstance(f, dict) or not f.get("user_id") for f in friends):
+            raise ValueError("OneBot 好友列表格式错误")
+        return friends
+
+    def _login_info(self) -> dict[str, Any]:
+        info = self._call_readonly("/get_login_info", {})
+        if not isinstance(info, dict) or not str(info.get("user_id") or "").strip():
+            raise ValueError("OneBot 缺少账号标识")
+        return info
+
     def test_connection(self) -> dict[str, Any]:
         """Call `/get_login_info` + `/get_group_list` and report latency & group count."""
         t0 = time.perf_counter()
         try:
-            info = self._call_readonly("/get_login_info", {}) or {}
+            info = self._login_info()
             groups = self.list_groups()
         except Exception as exc:
             return {
                 "ok": False,
                 "source_mode": "onebot",
                 "latency_ms": int((time.perf_counter() - t0) * 1000),
-                "message": f"OneBot 只读接口连接失败：{exc}",
+                "reason": error_kind(exc),
+                "message": f"OneBot 只读接口连接失败：{error_kind(exc)}",
             }
 
         latency_ms = int((time.perf_counter() - t0) * 1000)
         nickname = str(info.get("nickname") or "").strip()
         user_id = str(info.get("user_id") or "").strip()
-        who = f"{nickname} ({user_id})" if nickname and user_id else (nickname or user_id or "已登录实例")
         return {
             "ok": True,
             "source_mode": "onebot",
@@ -229,126 +235,71 @@ class QQOneBotClient:
             "nickname": nickname,
             "group_count": len(groups),
             "latency_ms": latency_ms,
-            "message": f"连接成功！OneBot 实例「{who}」在线，可读 {len(groups)} 个群（耗时 {latency_ms} ms）。",
+            "message": f"连接成功！OneBot 实例在线，可读 {len(groups)} 个群（耗时 {latency_ms} ms）。",
         }
 
     def fetch_recent_messages(
         self,
         since_ts: int,
         limit_per_group: int | None = None,
-    ) -> list[QQMessage]:
-        """Pull recent group messages (and optionally private messages) since `since_ts`."""
+    ) -> FetchBatch[QQMessage]:
+        """Pull independent histories. A failed peer never hides the other peers' messages."""
         since_val = int(since_ts or 0)
         per_group = int(limit_per_group or self.messages_per_group)
-
-        self_uid = ""
+        messages = FetchBatch[QQMessage]()
         try:
-            login_info = self._call_readonly("/get_login_info", {}) or {}
-            self_uid = str(login_info.get("user_id") or "").strip()
-        except Exception:
-            pass
+            self_uid = str(self._login_info()["user_id"]).strip()
+        except Exception as exc:
+            messages.fail("login_info", exc)
+            return messages
 
-        groups = self.list_groups()[: self.max_groups]
-        messages: list[QQMessage] = []
-
-        for grp in groups:
-            gid = grp["group_id"]
-            gname = grp["group_name"]
+        for private in (False, True) if self.include_private_chats else (False,):
+            kind = "private" if private else "group"
             try:
-                hist = self._call_readonly(
-                    "/get_group_msg_history",
-                    {"group_id": int(gid) if gid.isdigit() else gid, "count": per_group},
-                )
-            except Exception:
+                peers = self.list_friends() if private else self.list_groups()
+            except Exception as exc:
+                messages.fail(f"{kind}_list", exc)
                 continue
-
-            raw_msgs = hist.get("messages") if isinstance(hist, dict) else (hist if isinstance(hist, list) else [])
-            for item in raw_msgs or []:
-                if not isinstance(item, dict):
-                    continue
-                ts = int(item.get("time") or 0)
-                if ts and ts < since_val:
-                    continue
-                text = parse_onebot_message_text(
-                    item.get("message"),
-                    str(item.get("raw_message") or ""),
-                )
-                if not text:
-                    continue
-                sender = item.get("sender") if isinstance(item.get("sender"), dict) else {}
-                sender_id = str(item.get("user_id") or sender.get("user_id") or "").strip()
-                sender_name = (
-                    str(sender.get("card") or "").strip()
-                    or str(sender.get("nickname") or "").strip()
-                    or sender_id
-                    or "群成员"
-                )
-                msg_id = str(item.get("message_id") or item.get("message_seq") or f"{gid}_{ts}")
-                messages.append(
-                    QQMessage(
-                        msg_id=f"ob_g_{msg_id}",
-                        source_mode="qq_onebot",
-                        chat_type="group",
-                        group_id=gid,
-                        group_name=gname,
-                        sender_id=sender_id,
-                        sender_name=sender_name,
-                        timestamp=ts,
-                        text=text,
-                        is_self=bool(self_uid and sender_id == self_uid),
-                    )
-                )
-
-        if self.include_private_chats:
-            try:
-                friends = self._call_readonly("/get_friend_list", {}) or []
-            except Exception:
-                friends = []
-            for fr in (friends if isinstance(friends, list) else [])[: self.max_groups]:
-                if not isinstance(fr, dict):
-                    continue
-                uid = str(fr.get("user_id") or "").strip()
-                if not uid:
-                    continue
-                fname = str(fr.get("remark") or fr.get("nickname") or f"QQ好友 {uid}").strip()
+            for index, peer in enumerate(peers[:self.max_groups], 1):
                 try:
-                    hist = self._call_readonly(
-                        "/get_friend_msg_history",
-                        {"user_id": int(uid) if uid.isdigit() else uid, "count": min(per_group, 20)},
-                    )
-                except Exception:
-                    continue
-                raw_msgs = hist.get("messages") if isinstance(hist, dict) else (hist if isinstance(hist, list) else [])
-                for item in raw_msgs or []:
-                    if not isinstance(item, dict):
-                        continue
-                    ts = int(item.get("time") or 0)
-                    if ts and ts < since_val:
-                        continue
-                    text = parse_onebot_message_text(
-                        item.get("message"),
-                        str(item.get("raw_message") or ""),
-                    )
-                    if not text:
-                        continue
-                    sender = item.get("sender") if isinstance(item.get("sender"), dict) else {}
-                    sender_id = str(item.get("user_id") or sender.get("user_id") or uid).strip()
-                    sender_name = str(sender.get("nickname") or fname).strip()
-                    msg_id = str(item.get("message_id") or f"{uid}_{ts}")
-                    messages.append(
-                        QQMessage(
-                            msg_id=f"ob_c_{msg_id}",
-                            source_mode="qq_onebot",
-                            chat_type="private",
-                            group_id=uid,
-                            group_name=fname,
-                            sender_id=sender_id,
-                            sender_name=sender_name,
-                            timestamp=ts,
-                            text=text,
-                            is_self=bool(self_uid and sender_id == self_uid),
+                    key = str(peer["user_id" if private else "group_id"]).strip()
+                    peer_id = int(key) if key.isdigit() else key
+                    if private:
+                        name = str(peer.get("remark") or peer.get("nickname") or f"QQ好友 {key}").strip()
+                        history = self._call_readonly(
+                            "/get_friend_msg_history", {"user_id": peer_id, "count": min(per_group, 20)}
                         )
-                    )
-
+                    else:
+                        name = peer["group_name"]
+                        history = self._call_readonly(
+                            "/get_group_msg_history", {"group_id": peer_id, "count": per_group}
+                        )
+                    items = history.get("messages") if isinstance(history, dict) else history
+                    if not isinstance(items, list):
+                        raise ValueError("OneBot 消息页格式错误")
+                    for item in items:
+                        ts = int(item.get("time") or 0)
+                        if ts and ts < since_val:
+                            continue
+                        text = parse_onebot_message_text(item.get("message"), str(item.get("raw_message") or ""))
+                        if not text:
+                            continue
+                        sender = item.get("sender") if isinstance(item.get("sender"), dict) else {}
+                        sender_id = str(item.get("user_id") or sender.get("user_id") or (key if private else "")).strip()
+                        if private:
+                            sender_name = str(sender.get("nickname") or name).strip()
+                        else:
+                            sender_name = (str(sender.get("card") or "").strip()
+                                           or str(sender.get("nickname") or "").strip() or sender_id or "群成员")
+                        seq = item.get("message_id") or (not private and item.get("message_seq")) or f"{key}_{ts}"
+                        messages.append(QQMessage(
+                            msg_id=("ob_c_" if private else "ob_g_") + str(seq),
+                            source_mode="qq_onebot", chat_type=kind, group_id=key, group_name=name,
+                            sender_id=sender_id, sender_name=sender_name, timestamp=ts, text=text,
+                            is_self=sender_id == self_uid,
+                        ))
+                    messages.completed += 1
+                except Exception as exc:
+                    messages.fail(f"{kind}_history[{index}]", exc)
         messages.sort(key=lambda m: (m.timestamp, m.msg_id))
         return messages

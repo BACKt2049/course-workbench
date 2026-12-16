@@ -127,10 +127,10 @@ class _PurePythonAES256:
 
         for r in range(1, 14):
             # SubBytes + ShiftRows (column-major: index = col*4 + row)
-            t0 = sbox[s[0]];  t1 = sbox[s[5]];  t2 = sbox[s[10]]; t3 = sbox[s[15]]
-            t4 = sbox[s[4]];  t5 = sbox[s[9]];  t6 = sbox[s[14]]; t7 = sbox[s[3]]
-            t8 = sbox[s[8]];  t9 = sbox[s[13]]; t10 = sbox[s[2]]; t11 = sbox[s[7]]
-            t12 = sbox[s[12]]; t13 = sbox[s[1]]; t14 = sbox[s[6]]; t15 = sbox[s[11]]
+            t0, t1, t2, t3 = sbox[s[0]], sbox[s[5]], sbox[s[10]], sbox[s[15]]
+            t4, t5, t6, t7 = sbox[s[4]], sbox[s[9]], sbox[s[14]], sbox[s[3]]
+            t8, t9, t10, t11 = sbox[s[8]], sbox[s[13]], sbox[s[2]], sbox[s[7]]
+            t12, t13, t14, t15 = sbox[s[12]], sbox[s[1]], sbox[s[6]], sbox[s[11]]
 
             rk = self._round_keys[r]
             # MixColumns + AddRoundKey

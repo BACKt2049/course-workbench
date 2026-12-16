@@ -18,6 +18,15 @@ from .config import get_db_path
 from .lead_time import evaluate_task_lead_time, task_lead_sort_key
 
 
+# The standalone table predates plans, starts and pending confirmation.
+# Keep them in its existing metadata table, keyed by immutable local task ID.
+_TASKS = """SELECT t.*, coalesce(p.value, '') AS scheduled_date, coalesce(s.value, '') AS starts_at,
+                   coalesce(d.value, 'accepted') AS decision FROM tasks t
+            LEFT JOIN sync_meta p ON p.key='scheduled_date:' || t.id
+            LEFT JOIN sync_meta s ON s.key='starts_at:' || t.id
+            LEFT JOIN sync_meta d ON d.key='decision:' || t.id"""
+
+
 def task_fingerprint(title: str) -> str:
     """Stable normalized SHA-1 prefix for deduplicating Chinese/English task titles."""
     norm = "".join(
@@ -112,6 +121,9 @@ class TodoStore:
             "source_type": _normalize_source_type(str(row["source_type"])),
             "source_chat": str(row["source_chat"] or ""),
             "due_text": str(row["due_text"] or ""),
+            "scheduled_date": row["scheduled_date"],
+            "starts_at": row["starts_at"],
+            "decision": row["decision"],
             "due_ts": int(row["due_ts"]) if row["due_ts"] is not None else None,
             "created_at": str(row["created_at"] or ""),
             "updated_at": str(row["updated_at"] or ""),
@@ -125,7 +137,7 @@ class TodoStore:
 
     def get_task(self, task_id: int) -> dict[str, Any] | None:
         with self._connect() as conn:
-            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (int(task_id),)).fetchone()
+            row = conn.execute(_TASKS + " WHERE t.id = ?", (int(task_id),)).fetchone()
             return self._row_to_dict(row) if row is not None else None
 
     def add_manual_task(
@@ -183,7 +195,7 @@ class TodoStore:
                     now_str,
                 ),
             )
-            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (cur.lastrowid,)).fetchone()
+            row = conn.execute(_TASKS + " WHERE t.id = ?", (cur.lastrowid,)).fetchone()
             return self._row_to_dict(row, now=now_dt)
 
     def upsert_ai_task(
@@ -197,6 +209,10 @@ class TodoStore:
         source_type: str = "qq_local_db",
         source_chat: str = "",
         source_msg_id: str = "",
+        source_scope: str = "",
+        scheduled_date: str = "",
+        starts_at: str = "",
+        decision: str = "accepted",
     ) -> tuple[dict[str, Any], bool]:
         """Insert or enrich an AI-extracted QQ task while NEVER reopening completed tasks.
 
@@ -211,7 +227,16 @@ class TodoStore:
         clean_cat = str(category or "QQ 群通知").strip()[:40] or "QQ 群通知"
         src_type = _normalize_source_type(source_type)
         src_chat = str(source_chat or "").strip()[:80]
-        src_msg = str(source_msg_id or "").strip()[:80]
+        message = str(source_msg_id or "").strip()
+        if len(source_scope + message) > 160:
+            message = hashlib.sha256(message.encode()).hexdigest()
+        src_msg = source_scope + message
+        if scheduled_date:
+            scheduled_date = datetime.strptime(scheduled_date, "%Y-%m-%d").date().isoformat()
+        if starts_at:
+            datetime.fromisoformat(starts_at)
+        if decision not in ("accepted", "candidate"):
+            raise ValueError("无效的接纳状态")
         fp = task_fingerprint(clean_title)
         now_dt = datetime.now()
         now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
@@ -221,6 +246,9 @@ class TodoStore:
                 "title": clean_title,
                 "detail": clean_detail,
                 "due_text": clean_due,
+                "scheduled_date": scheduled_date,
+                "starts_at": starts_at,
+                "decision": decision,
                 "category": clean_cat,
                 "status": "pending",
                 "created_at": now_str,
@@ -232,8 +260,9 @@ class TodoStore:
         with self._connect() as conn:
             if fp:
                 existing = conn.execute(
-                    "SELECT * FROM tasks WHERE fingerprint = ? ORDER BY id DESC LIMIT 1",
-                    (fp,),
+                    _TASKS + """ WHERE fingerprint = ?
+                       AND source_msg_id=? AND title=? ORDER BY id DESC LIMIT 1""",
+                    (fp, src_msg, clean_title),
                 ).fetchone()
                 if existing is not None:
                     # Hard invariant: never reopen or overwrite a completed task
@@ -262,7 +291,7 @@ class TodoStore:
                             tuple(params),
                         )
                         existing = conn.execute(
-                            "SELECT * FROM tasks WHERE id = ?",
+                            _TASKS + " WHERE t.id = ?",
                             (existing["id"],),
                         ).fetchone()
                     return self._row_to_dict(existing, now=now_dt), False
@@ -291,8 +320,22 @@ class TodoStore:
                     now_str,
                 ),
             )
-            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (cur.lastrowid,)).fetchone()
+            task_id = cur.lastrowid
+            timing = {"scheduled_date": scheduled_date, "starts_at": starts_at}
+            if decision == "candidate":
+                timing["decision"] = decision
+            conn.executemany(
+                "INSERT INTO sync_meta VALUES(?,?,?)",
+                [(f"{key}:{task_id}", value, now_str) for key, value in timing.items() if value],
+            )
+            row = conn.execute(_TASKS + " WHERE t.id = ?", (task_id,)).fetchone()
             return self._row_to_dict(row, now=now_dt), True
+
+    def scoped_tasks(self,scope: str) -> list[dict[str,Any]]:
+        with self._connect() as conn:
+            return [self._row_to_dict(r) for r in conn.execute(
+                _TASKS + " WHERE substr(source_msg_id,1,length(?))=? ORDER BY id DESC",
+                (scope,scope))]
 
     def list_tasks(
         self,
@@ -327,15 +370,9 @@ class TodoStore:
         now_dt = datetime.now()
 
         with self._connect() as conn:
-            rows = conn.execute(f"SELECT * FROM tasks {where_sql}", tuple(params)).fetchall()
+            rows = conn.execute(f"{_TASKS} {where_sql}", tuple(params)).fetchall()
 
         tasks = [self._row_to_dict(r, now=now_dt) for r in rows]
-
-        def _sort_key(item: dict[str, Any]) -> tuple[Any, ...]:
-            if item["status"] == "done":
-                # Keep completed tasks cleanly at bottom, most recently completed first
-                return (5, item.get("completed_at") or "", item["id"])
-            return task_lead_sort_key(item, now=now_dt)
 
         pending_items = [t for t in tasks if t["status"] != "done"]
         done_items = [t for t in tasks if t["status"] == "done"]
@@ -365,7 +402,7 @@ class TodoStore:
             )
             if cur.rowcount == 0:
                 return None
-            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (int(task_id),)).fetchone()
+            row = conn.execute(_TASKS + " WHERE t.id = ?", (int(task_id),)).fetchone()
             return self._row_to_dict(row, now=now_dt) if row is not None else None
 
     def toggle_task(self, task_id: int) -> dict[str, Any] | None:
@@ -379,6 +416,10 @@ class TodoStore:
     def delete_task(self, task_id: int) -> bool:
         """Delete a task by id; returns True if a row was removed."""
         with self._connect() as conn:
+            conn.executemany(
+                "DELETE FROM sync_meta WHERE key=?",
+                [(f"{key}:{int(task_id)}",) for key in ("scheduled_date", "starts_at", "decision")],
+            )
             cur = conn.execute("DELETE FROM tasks WHERE id = ?", (int(task_id),))
             return int(cur.rowcount or 0) > 0
 

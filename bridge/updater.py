@@ -26,12 +26,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+if __package__:
+    from .http_client import opener_for_url as _opener_for_url
+else:  # Direct invocation of bridge/updater.py.
+    from http_client import opener_for_url as _opener_for_url
+
 GITHUB_OWNER = "shisisishi"
 GITHUB_REPO = "wechat-agent-bridge"
 REPO_WEB_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}"
 DEFAULT_API_BASE_URL = "https://api.github.com"
 
-_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
 _USER_AGENT = f"{GITHUB_REPO}-updater/3.1"
 
 # Directories / files / globs that MUST NEVER be overwritten or deleted during an update.
@@ -44,6 +48,7 @@ PROTECTED_DIR_NAMES = frozenset(
         "__pycache__",
         ".update_backup",
         "decrypted",
+        "workspaces", "materials", "backups", "bundles", "results", "logs", "output", ".playwright-cli",
     }
 )
 
@@ -55,6 +60,7 @@ PROTECTED_FILE_NAMES = frozenset(
         "widget_ui_state.json",
         "hybrid_sources.json",
         "wecom_config.json",
+        "mobile_sync.json", "ipc_token.txt", "bridge_runtime.json", "backup.json",
     }
 )
 
@@ -66,6 +72,7 @@ PROTECTED_FILE_GLOBS = (
     "*.db-journal",
     "*.sqlite",
     "*.sqlite3",
+    "*watermarks*.json", "*.key", "*.pem",
 )
 
 PROTECTED_REL_PREFIXES = (
@@ -146,16 +153,6 @@ def detect_install_mode(project_root: Path) -> str:
     """Return `'git'` if `.git` exists in `project_root`, otherwise `'zip'`."""
     root = Path(project_root)
     return "git" if (root / ".git").exists() else "zip"
-
-
-def _opener_for_url(url: str) -> urllib.request.OpenerDirector:
-    try:
-        host = (urllib.parse.urlparse(str(url or "")).hostname or "").strip().lower()
-    except Exception:
-        host = ""
-    if host in _LOCAL_HOSTS:
-        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    return urllib.request.build_opener()
 
 
 def _http_get_json(url: str, timeout: float = 8.0) -> tuple[int, Any, str]:
@@ -489,7 +486,7 @@ def _apply_git_update(
             "skipped_protected_count": 0,
             "backup_dir": "",
             "requirements_changed": False,
-            "message": "检测到本地 Git 仓库有未提交改动，已中止自动拉取以保护你的本地修改（请先提交/暂存，或使用 --force-zip）。",
+            "message": "检测到本地 Git 仓库有未提交改动，已中止自动拉取以保护你的本地修改（请先保存本地修改）。",
         }
 
     req_before = _file_sha256(project_root / "requirements.txt")
@@ -556,6 +553,35 @@ def _apply_git_update(
     }
 
 
+def rollback_overlay(root: Path, backup_dir: Path):
+    """Revert an interrupted installation without removing later local edits."""
+    journal = backup_dir / "overlay.json"
+    data = json.loads(journal.read_text(encoding="utf-8"))
+    for rel, incoming in data["files"].items():
+        _validate_zip_member_name(rel)
+        target = (root / rel).resolve()
+        previous = (backup_dir / rel).resolve()
+        if not target.is_relative_to(root) or not previous.is_relative_to(backup_dir) or is_protected_relpath(rel):
+            raise ValueError("备份路径无效")
+        actual = _file_sha256(target)
+        if actual == data["previous"][rel]:
+            continue
+        if actual != incoming or _file_sha256(previous) != data["previous"][rel]:
+            raise ValueError("更新中断后检测到其他修改，请核对备份")
+        if previous.is_file():
+            _atomic_write_bytes(target, previous.read_bytes())
+        else:
+            target.unlink()
+    journal.rename(backup_dir / "rolled-back.json")
+
+
+def recover_installation(root: Path):
+    backup = root / ".update_backup"
+    if backup.is_dir():
+        for journal in sorted(backup.glob("backup_*/overlay.json"), reverse=True):
+            rollback_overlay(root.resolve(), journal.parent)
+
+
 def _apply_zip_update(
     project_root: Path,
     update_info: dict[str, Any],
@@ -577,6 +603,8 @@ def _apply_zip_update(
             "message": "更新信息中缺少 ZIP 下载地址（zip_url）。",
         }
 
+    if not re.fullmatch("[a-f0-9]{64}", expected_sha256):
+        return {"ok": False, "mode": "zip", "message": "更新包缺少可信 SHA-256 摘要，已停止安装。"}
     tmp_zip: Path | None = None
     try:
         tmp_zip, actual_sha256 = _download_zip_to_temp(zip_url, timeout=timeout)
@@ -667,19 +695,43 @@ def _apply_zip_update(
 
             # Phase 2: backup existing files to be overwritten & apply atomic overlay
             req_before = _file_sha256(root / "requirements.txt")
-            backup_dir = root / ".update_backup" / f"backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            backup_dir = root / ".update_backup" / datetime.now().strftime("backup_%Y%m%d_%H%M%S_%f")
             backup_created = False
             updated_files_count = 0
 
+            rollback = []
+            manifest = {}
             for info, rel_posix, target in plan:
-                if backup and target.is_file():
-                    b_dst = backup_dir / Path(*rel_posix.split("/"))
-                    b_dst.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(target, b_dst)
-                    backup_created = True
+                if target in rollback or target != root / Path(rel_posix):
+                    raise ValueError("重复或重定向路径")
                 data = zf.read(info)
-                _atomic_write_bytes(target, data)
-                updated_files_count += 1
+                if target.suffix == ".py":
+                    compile(data, rel_posix, "exec")
+                manifest[rel_posix] = hashlib.sha256(data).hexdigest()
+                rollback.append(target)
+                if target.is_file():
+                    old = backup_dir / rel_posix
+                    old.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(target, old)
+                    backup_created = True
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            journal = backup_dir / "overlay.json"
+            journal.write_text(json.dumps({"sha256":actual_sha256,"files":manifest,
+                "previous":{rel:_file_sha256(backup_dir / rel) for rel in manifest}}), encoding="utf-8")
+            try:
+                for info, rel_posix, target in plan:
+                    _atomic_write_bytes(target, zf.read(info))
+                    updated_files_count += 1
+                    if _file_sha256(target) != manifest[rel_posix]:
+                        raise ValueError("文件校验失败")
+            except Exception:
+                rollback_overlay(root, backup_dir)
+                raise
+            journal.rename(backup_dir / "installed.json")
+            if not backup:
+                for rel in manifest:
+                    (backup_dir / rel).unlink(missing_ok=True)
+                backup_created = False
 
             req_after = _file_sha256(root / "requirements.txt")
             req_changed = req_before != req_after
@@ -703,6 +755,8 @@ def _apply_zip_update(
                 "zip_sha256": actual_sha256,
                 "message": msg,
             }
+    except (OSError,ValueError,SyntaxError,RuntimeError) as exc:
+        return {"ok":False,"mode":"zip","updated_files_count":0,"message":f"安装未完成，请核对更新备份（{type(exc).__name__}）"}
     except zipfile.BadZipFile:
         return {
             "ok": False,
@@ -728,7 +782,14 @@ def apply_update(
     api_base_url: str | None = None,
 ) -> dict[str, Any]:
     """Safely update `project_root` via Git fast-forward or protected ZIP overlay."""
+    if getattr(sys, "frozen", False):
+        return {"ok": False, "mode": "installer", "updated_files_count": 0,
+                "message": "安装版请退出程序后运行新版安装包，个人数据会保留。"}
     root = Path(project_root).resolve()
+    recover_installation(root)
+    if force_zip and detect_install_mode(root)=="git":
+        return {"ok":False, "mode":"git","needs_manual_merge":True,
+                "message":"Git 工作区不会用上游 ZIP 覆盖。请通过配置的 origin 快进更新。"}
     mode = "zip" if force_zip else detect_install_mode(root)
 
     if mode == "git":

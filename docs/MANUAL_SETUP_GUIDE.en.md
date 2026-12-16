@@ -122,8 +122,8 @@ Only pre-filtered incremental message digests are sent to your configured API.
 {
   "enabled": true,
   "backend": "deepseek",
-  "deepseek_url": "https://api.deepseek.com/v1",
-  "deepseek_model": "deepseek-chat",
+  "deepseek_url": "https://api.deepseek.com",
+  "deepseek_model": "deepseek-flash",
   "deepseek_api_key": "YOUR_DEEPSEEK_API_KEY",
   "interval_minutes": 30,
   "quiet_hours_start": 23,
@@ -256,6 +256,7 @@ Run all three platforms in one unified inbox with graceful partial-failure isola
 - **Per-Platform Filters**: Filter instantly by **All / WeChat / QQ / WeCom / Manual**.
 - **Always-On-Top Floating Widget**: 8-way resize, 3 presets, `Ctrl + Scroll / ± / 0` zoom, and persistent window geometry.
 - **Isolated Mobile PWA Sync**: Double-click **`启动_手机在线同步.bat`** to expose **only** the to-do table on port `5201` with token-protected HTTPS via Cloudflare Tunnel.
+- **Two-Level Categories, Built-in AI Triage and Pinning**: Create level-1/level-2 categories under Settings & Sources → Categories. New tasks created during sync are classified automatically by the currently active AI model: high-confidence results are written directly to a second-level category, while uncertain results become suggestions in the AI review queue instead of being guessed. Change any task's category or accept a suggestion in the task drawer; once a human confirms a category, it is locked and later AI runs will not overwrite it. Classification sends only the task title, brief requirement and category names, never raw chat logs. Categories do not change identities, sources or workspaces. Use the pin action in the task list or drawer to keep important tasks at the top of every active list.
 - **One-Click Safe Updater**: Double-click **`检查更新并一键更新.bat`** or run `python run.py --update`. Works for both Git clones and Release ZIPs while protecting `.env`, `*.db`, and user settings.
 
 ---
@@ -268,7 +269,7 @@ Run all three platforms in one unified inbox with graceful partial-failure isola
 | `.bat` launcher closes immediately | Dependencies not installed, Python not on `PATH`, or a non-`.venv` virtual env | Run `.\.venv\Scripts\python.exe run.py --app hybrid --mode both` (or `python run.py ...`) in PowerShell to inspect stderr; `.bat` launchers auto-detect `.venv` before falling back to system Python |
 | Port already in use (`5200` / `5201` / `18796`) | Existing instance or conflicting local service | Run `netstat -ano \| findstr 18796` or pass `--wecom-port 18798` |
 | Ollama connection refused (`11434`) | Ollama service not started or model not pulled | Start Ollama desktop app and run `ollama pull qwen2.5:7b` |
-| DeepSeek / Cloud API `401` or timeout | Invalid key, empty balance, or proxy issue | Verify API key & `/v1` base URL, then click **Test Connection** in **Sync & AI** |
+| DeepSeek / Cloud API `401` or timeout | Invalid key, empty balance, or proxy issue | Verify API key; the official DeepSeek base URL is `https://api.deepseek.com`. Click **Get models**, choose from the returned list, then **Test Connection** in **Sync & AI** |
 | WeCom callback `echostr` verification fails | Tunnel unreachable, wrong path, or mismatched `CorpID`/`Token`/`EncodingAESKey` | Open `https://<domain>/health` in browser first, double-check all 3 credentials, and confirm URL ends with `/wecom/callback` |
 | WeChat / QQ database not auto-detected | Custom storage drive (e.g. `D:\`) | Check file storage location in WeChat/QQ settings and enter the path manually in settings |
 | Migrating to a new PC | All state lives in user data folders | Copy `C:\Users\<User>\.wechat-agent-bridge\` (unified inbox & AI/hybrid settings), `.wechat_agent_bridge\` (WeCom config/inbox/drop), and `.qq-todo-studio\` (standalone QQ) to the new PC |

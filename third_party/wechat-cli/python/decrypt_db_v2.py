@@ -64,7 +64,7 @@ def decrypt_database(db_path, out_path, enc_key):
         page1 = fin.read(PAGE_SZ)
 
     if len(page1) < PAGE_SZ:
-        print(f"  [ERROR] 文件太小")
+        print("  [ERROR] 文件太小")
         return False
 
     salt = page1[:SALT_SZ]
@@ -94,7 +94,7 @@ def decrypt_database(db_path, out_path, enc_key):
             fout.write(decrypted)
 
             if pgno == 1 and decrypted[:16] != SQLITE_HDR:
-                print(f" [WARN] header不匹配!", end="")
+                print(" [WARN] header不匹配!", end="")
 
             if pgno % 10000 == 0:
                 print(f"\n  进度: {pgno}/{total_pages} ({100 * pgno / total_pages:.1f}%)", end="")

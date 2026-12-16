@@ -12,8 +12,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-if str(PROJECT_ROOT) not in sys.path:
+if str(PROJECT_ROOT := Path(__file__).resolve().parents[1]) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from bridge.storage import InboxStore
@@ -45,14 +44,12 @@ class WeComConfigTests(unittest.TestCase):
             self.assertEqual(loaded.callback_port, 18799)
             self.assertEqual(loaded.corp_id, "ww_demo_cfg")
 
-            with patch.dict(
-                os.environ,
-                {
+            with patch.object(os, "environ",
+                {**os.environ,
                     "WECOM_SOURCE_MODE": "auto",
                     "WECOM_CALLBACK_PORT": "18888",
                     "WECOM_UIA_ENABLED": "true",
                 },
-                clear=False,
             ):
                 overridden = load_wecom_config(path=cfg_path, apply_env=True)
                 self.assertEqual(overridden.source_mode, "auto")
@@ -275,6 +272,12 @@ class WeComMessageSourceAutoMergeTests(unittest.TestCase):
                 worker_cfg={"llm_backend": "ollama", "ollama_model": "qwen2.5:7b"},
                 llm_fn=_fake_llm,
             )
+            from bridge import providers
+            from unittest.mock import patch
+            account=providers.adapter_account("wecom",src,{})
+            self.assertEqual(worker.run_once(lookback_hours=24)["fetched_count"],0)
+            with bridge_store.service.transaction() as db, patch("bridge.providers.time.time",return_value=1):
+                providers.configure(db,"wecom",dict(account_key=account,mode="all"),0)
             res = worker.run_once(lookback_hours=24)
             self.assertTrue(res["ok"])
             self.assertEqual(res["fetched_count"], 2)
