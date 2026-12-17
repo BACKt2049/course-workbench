@@ -297,7 +297,8 @@ def create_mobile_server(
             route = urlparse(self.path).path.rstrip("/")
             upload = local and (route.endswith("/attachments") or route == "/api/v1/imports/wechat")
             paste = local and route.startswith("/api/v1/imports/paste/")
-            max_bytes = (28 << 20) if upload else (5 << 20) if paste else 65536
+            bulk_wechat_scope = local and self.command == "PATCH" and route == "/api/v1/providers/wechat/conversations"
+            max_bytes = (28 << 20) if upload else (5 << 20) if paste else (2 << 20) if bulk_wechat_scope else 65536
             if length <= 0 or length > max_bytes:
                 return {}
             raw = self.rfile.read(length)
