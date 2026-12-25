@@ -445,9 +445,14 @@ class NativeTests(unittest.TestCase):
                     history=[(today-timedelta(days=6)).isoformat(), today.isoformat()])]), str(uuid4()))
             pulled = pull()
             self.assertEqual((pulled["saved"], pulled["failed_fetch"]), (2, []))
-            result = patrol.run(worker.read_worker_config(), self.store, pulled, None, None, wm, pending)
+            cfg = dict(worker.read_worker_config(), backend="ollama", model="fixture")
+            result = patrol.run(
+                cfg, self.store, pulled,
+                lambda _p, _e: [dict(title="明天提交实验报告", detail="", deadline="", priority="normal")],
+                None, wm, pending,
+            )
             task, = result["added_tasks"]
-            self.assertEqual(task["decision"], "candidate")
+            self.assertEqual(task["decision"], "accepted")
             self.assertEqual(self.store.service.related(task["id"], "evidence")[0]["server_id"], str(NUMBER+2))
             self.assertEqual(self.store.service.related(task["id"], "attachments")[0]["name"], "模板.txt")
             self.assertEqual(pull()["saved"], 0)

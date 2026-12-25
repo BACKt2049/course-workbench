@@ -14,16 +14,15 @@ def model_calls(config, extractor=None, checker=None):
     backend = settings["backend"]
     model = settings["model"]
 
-    def call(prompt, related=None):
+    def call(prompt, related=None, *, existing_titles=None, done_titles=None):
         if backend == "rules":
             return []
         if related is None and extractor:
-            return extractor(prompt, [])
+            return extractor(prompt, list(existing_titles or []))
         if related is not None and checker:
             return checker(prompt, related)
         if related is not None and extractor:
             return []
-        args = (prompt, related or [])
         if backend == "ollama":
             url = config.get("ollama_url") or worker.DEFAULT_OLLAMA_URL
             if not worker.ensure_ollama_running(
@@ -32,27 +31,49 @@ def model_calls(config, extractor=None, checker=None):
                 runtime_dir=config.get("runtime_dir") or worker.DEFAULT_RUNTIME_DIR,
             ):
                 raise RuntimeError("Ollama 未启动")
-            method = worker.call_ollama_extract if related is None else worker.call_ollama_check_completions
-            return method(*args, model=model, ollama_url=url, keep_alive=config.get("keep_alive") or "30s")
+            keep_alive = config.get("keep_alive") or "30s"
+            if related is None:
+                return worker.call_ollama_extract(
+                    prompt,
+                    list(existing_titles or []),
+                    done_titles=done_titles,
+                    model=model,
+                    ollama_url=url,
+                    keep_alive=keep_alive,
+                )
+            return worker.call_ollama_check_completions(
+                prompt, related, model=model, ollama_url=url, keep_alive=keep_alive
+            )
         if backend == "deepseek":
             if not settings["api_key"]:
                 raise ValueError("未配置密钥")
-            method = (
-                worker.call_deepseek_extract if related is None else worker.call_deepseek_check_completions
-            )
-            return method(
-                *args,
+            api_url = normalize_openai_chat_url(settings["base_url"])
+            if related is None:
+                return worker.call_deepseek_extract(
+                    prompt,
+                    list(existing_titles or []),
+                    done_titles=done_titles,
+                    model=model,
+                    api_key=settings["api_key"],
+                    timeout_sec=settings["timeout_sec"],
+                    api_url=api_url,
+                )
+            return worker.call_deepseek_check_completions(
+                prompt,
+                related,
                 model=model,
                 api_key=settings["api_key"],
                 timeout_sec=settings["timeout_sec"],
-                api_url=normalize_openai_chat_url(settings["base_url"]),
+                api_url=api_url,
             )
-        method = (
-            worker.call_openai_compatible_extract
-            if related is None
-            else worker.call_openai_compatible_check_completions
-        )
-        return method(*args, settings=settings)
+        if related is None:
+            return worker.call_openai_compatible_extract(
+                prompt,
+                list(existing_titles or []),
+                done_titles=done_titles,
+                settings=settings,
+            )
+        return worker.call_openai_compatible_check_completions(prompt, related, settings=settings)
 
     return dict(settings, legacy_extractor=bool(extractor)), call
 
@@ -131,6 +152,8 @@ def run(
         f"待处理 {result['pending']} 条，死信 {result['dead_letter_count']} 批，"
         f"排除 {result['excluded']} 个，未覆盖 {len(result['uncovered'])} 个，失败 {errors} 个。"
     )
+    if settings["backend"] == "rules" and not errors:
+        summary += "（自动巡检未配置 AI 模型，仅处理本人明确清单，普通聊天已跳过）"
     if errors:
         if result["offline"]:
             reason = "数据源离线"

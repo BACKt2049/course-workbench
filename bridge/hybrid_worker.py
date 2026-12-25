@@ -667,14 +667,31 @@ def ingest_wecom_text(
     try:
         with st._connect() as db:
             result = paste_extract.preview(messages, source, body, db=db, worker_cfg=worker_cfg, llm_fn=llm_fn)
-        with st.service.transaction() as db:
-            added = paste_extract.commit(st, db, {**body, **result}, source, messages)
+        if result["engine_used"] == "llm_failed":
+            added = dict(added_count=0, added_tasks=[])
+        else:
+            with st.service.transaction() as db:
+                added = paste_extract.commit(st, db, {**body, **result}, source, messages)
     except PermissionError:
         return dict(ok=False, added_count=0, added_tasks=[], messages_parsed=len(messages),
                     extractor="none", error="来源规则已阻止导入", summary="来源规则已阻止导入")
     used = result["engine_used"]
-    mode = {"llm": "AI 模型", "rules": "内置规则", "rules_fallback": "AI 不可用，已改用内置规则"}[used]
+    mode = {
+        "llm": "AI 模型",
+        "rules": "内置规则",
+        "llm_failed": "AI 不可用（未回退规则）",
+        "rules_fallback": "AI 不可用，已改用内置规则",
+    }.get(used, str(used))
     label = paste_extract.LABELS[plat]
+    if used == "llm_failed":
+        reason = result["fallback_reason"]
+        summary = f"{label} · {mode} · 解析 {len(messages)} 条消息，AI 失败（{reason}），未写入待办。"
+        st.record_sync_log(trigger_type=f"{plat}_paste", agent_name=f"{label}粘贴{mode}",
+                           bundles_scanned=len(messages), new_tasks_count=0,
+                           summary=summary, status="error")
+        return dict(added, ok=False, messages_parsed=len(messages), extractor="none",
+                    engine_used=used, fallback_reason=reason, llm_fallback_reason=reason,
+                    summary=summary, error=reason)
     summary = f"{label} · {mode} · 解析 {len(messages)} 条消息，新增 {added['added_count']} 项待办。"
     st.record_sync_log(trigger_type=f"{plat}_paste", agent_name=f"{label}粘贴{mode}",
                        bundles_scanned=len(messages), new_tasks_count=added["added_count"],

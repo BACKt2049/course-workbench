@@ -112,9 +112,11 @@ class Upgrade(unittest.TestCase):
 
         examples = [json.loads(line)["tasks"][0] for line in task_prompt.SYSTEM_PROMPT.splitlines()
                     if line.startswith("{")]
-        self.assertEqual({x["message_id"] for x in examples}, {"a", "c", "d", "e"})
+        self.assertEqual(len(examples), 3)
+        for ex in examples:
+            self.assertEqual(set(ex.keys()), {"title", "detail", "deadline", "priority"})
         cases = ["周六下午三点半远程帮我装软件行吗？", "请大家明天17:00前提交实验报告",
-                 "周二17:00举办秋季读书分享会，欢迎扫码报名", "今天要求你喝水两大杯"]
+                 "周二17:00举办秋季读书分享会，欢迎扫码报名"]
         msgs = [dict(text=text, event_id=str(i)*64, t="2026-05-06 09:00", is_self=False)
                 for i, text in enumerate(cases, 1)]
         msgs.insert(1, dict(text="可以", event_id="0"*64, t="2026-05-06 09:01", is_self=True))
@@ -122,18 +124,19 @@ class Upgrade(unittest.TestCase):
         def model(prompt):
             self.assertIn("[我]（仅供理解上一条）: 可以", prompt)
             self.assertNotIn("1"*64, prompt)
-            self.assertEqual(prompt.count("[message_id="), 4)
-            return [dict(item, message_id=f"r{i}") for i, item in enumerate(examples, 1)] + [
-                dict(examples[0], message_id="r222"), dict(examples[0], message_id="r2")]
+            self.assertEqual(prompt.count("[message_id="), 3)
+            return list(examples) + [
+                dict(examples[0], message_id="r222"),
+                dict(examples[0], message_id="r2", quote="周六下午三点半远程帮我装软件"),
+            ]
 
         result = extraction.extract(dict(messages=msgs, name="模拟", policy=ingestion.validate_policy({})),
                                     dict(backend="ollama"), model, None, [])
         self.assertEqual(sum("隔离" in r for r in result["reasons"]), 2)
-        meeting, report, optional, life = result["tasks"]
+        meeting, report, optional = result["tasks"]
         self.assertEqual((meeting["starts_at"], meeting["deadline"]), ("2026-05-09 15:30", ""))
         self.assertEqual(report["deadline"], "2026-05-07 17:00")
         self.assertEqual((optional["priority"], optional["deadline"]), ("low", ""))
-        self.assertEqual(life["scheduled_date"], "2026-05-06")
         for i, task in enumerate(result["tasks"], 1):
             (ref, fragment), = task["evidence"]
             self.assertEqual(ref, str(i)*64)
@@ -180,7 +183,7 @@ class Upgrade(unittest.TestCase):
             self.assertFalse(prompt(noise, priority="focus"))
 
     def test_empty_result_flags_one_request_without_promoting_or_leaking_it(self):
-        from bridge.task_service import today_group
+        # Precision-first: when the LLM explicitly returns [], respect it instead of regex-guessing tasks.
         text = "请大家明天17:00前提交实验报告，编号模拟数据"
         for platform in ("wechat", "qq", "wecom"):
             with self.store.service.transaction() as db:
@@ -193,16 +196,11 @@ class Upgrade(unittest.TestCase):
                                             lambda prompt: calls.append(prompt) or [], None, provider=platform)
             result = run()
             self.assertEqual(result["llm_errors"], [])
-            self.assertEqual(result["added_count"], 1)
-            task = self.store.service.get(result["added_tasks"][0]["task_uuid"])
-            self.assertEqual((task.title, task.decision, task.deadline, today_group(task)),
-                             ("提交实验报告", "candidate", "2026-12-12 17:00", "待确认"))
-            self.assertNotIn("模拟数据", str(public_task(task)))
-            with self.store._connect() as db:
-                self.assertEqual(db.execute("SELECT fragment FROM evidence WHERE task_id=?",
-                                            (task.task_uuid,)).fetchone()[0], text)
+            self.assertEqual(result["added_count"], 0)
+            self.assertEqual(result["pending"], 0)
             self.assertEqual(run()["added_count"], 0)
             self.assertEqual(len(calls), 1)
+        self.assertEqual(self.store.list_tasks(include_done=True), [])
 
     def test_empty_result_never_overrides_noise_policy_history_or_invalid_output(self):
         msg = dict(text="明天记得提交实验报告", t="2026-12-11 12:00", is_self=False, event_id="m1")
@@ -226,13 +224,10 @@ class Upgrade(unittest.TestCase):
         check([msg], raw=[dict(title="提交实验报告", message_id="unrelated")])
         self.assertFalse(extraction.standalone_items([], [msg]))
         self.assertFalse(extraction.standalone_items([], [msg], policy=dict(mode="quiet")))
-        candidate, = extraction.standalone_items([], [msg], policy=policy,
-                                                recent=["已完成 2026-12-11 提交实验报告"])
-        self.assertEqual((candidate["decision"], candidate["scheduled_date"]), ("candidate", "2026-12-12"))
-        for phrase, title in (("今天要求你喝水两大杯", "喝两大杯水"), ("今天请你喝三杯水", "喝三杯水")):
-            candidate, = extraction.missed_request([dict(msg, text=phrase)], policy)
-            self.assertEqual((candidate["title"], candidate["decision"], candidate["scheduled_date"],
-                              candidate["deadline"]), (title, "candidate", "2026-12-11", ""))
+        self.assertEqual(extraction.standalone_items([], [msg], policy=policy,
+                                                     recent=["已完成 2026-12-11 提交实验报告"]), [])
+        for phrase in ("今天要求你喝水两大杯", "今天请你喝三杯水"):
+            self.assertEqual(extraction.missed_request([dict(msg, text=phrase)], policy), [])
 
     def test_model_references_are_scoped_redacted_and_stateful(self):
         s = self.store.service
@@ -264,14 +259,18 @@ class Upgrade(unittest.TestCase):
     def test_spoken_recall_and_authorization(self):
         from bridge.lead_time import evaluate_task_lead_time
         import re
-        phrase = "今天要求你喝水两大杯"
         calls = []
         def invoke(prompt):
             calls.append(prompt)
-            self.assertIn(phrase, prompt)
-            return [dict(message_id=re.search(r"\[message_id=(\w+)]", prompt)[1],
-                         title="喝两大杯水", quote="喝水两大杯", deadline="今天")]
-        for platform in ("wechat", "qq", "wecom"):
+            mid = re.search(r"\[message_id=(\w+)]", prompt)[1]
+            m_ver = re.search(r"第(\d+)[场份版]", prompt)
+            tag = f"第{m_ver[1]}次" if m_ver else ""
+            if "提交实验报告" in prompt:
+                return [dict(message_id=mid, title=f"提交实验报告{tag}", quote="今天提交实验报告", deadline="")]
+            if "帮我发一下资料" in prompt:
+                return [dict(message_id=mid, title=f"帮对方发送课程资料{tag}", quote="今天帮我发一下资料", deadline="")]
+            return [dict(message_id=mid, title=f"参加线上答疑会{tag}", quote="今晚线上答疑", deadline="")]
+        for idx, platform in enumerate(("wechat", "qq", "wecom"), 1):
             with self.store.service.transaction() as db:
                 entries = [
                     dict(talker="focus", policy=dict(priority="focus")),
@@ -282,21 +281,33 @@ class Upgrade(unittest.TestCase):
                     dict(talker="list", policy=dict(mode="list")),
                     dict(talker="noise"), dict(talker="skip", selected=False),
                 ]
-                providers.configure(db, platform, dict(account_key="user", conversations=entries), 0)
+                providers.configure(db, platform, dict(account_key=f"user-{idx}", conversations=entries), 0)
                 for entry in entries:
                     key = entry["talker"]
-                    sid = ingestion.register(db, platform, "user", key, key)
-                    texts = ["哈哈哈", "优惠券今天领取", "转发今天要求你喝水两大杯", "🍉", "这里好热闹"] if key=="noise" else [phrase]
+                    sid = ingestion.register(db, platform, f"user-{idx}", key, key)
+                    if key == "noise":
+                        texts = ["哈哈哈", "优惠券今天领取", "转发：请大家提交实验报告", "🍉", "明天下午确认一下食堂鸡排"]
+                    elif key == "focus":
+                        texts = [f"今晚线上答疑第{idx}场"]
+                    elif key == "private":
+                        texts = [f"今天帮我发一下资料第{idx}份行吗？"]
+                    elif key == "memo":
+                        texts = [f"今日任务：整理实验报告第{idx}组"]
+                    elif key == "quiet":
+                        texts = ["今天记得喝水"]
+                    else:
+                        texts = [f"请大家今天提交实验报告第{idx}版"]
                     ingestion.stage(db, sid, [dict(seq=i+1, text=text, is_self=key=="memo",
-                                                   time="2026-12-11 14:00") for i,text in enumerate(texts)])
-            result = extraction.run_queue(self.store, {"account_key":"user"}, dict(backend="ollama", model="test"),
+                                                   time="2026-12-11 14:00") for i, text in enumerate(texts)])
+            result = extraction.run_queue(self.store, {"account_key": f"user-{idx}"}, dict(backend="ollama", model="test"),
                                           invoke, None, provider=platform)
             self.assertEqual(result["llm_errors"], [])
-            self.assertEqual({t["source_title"] for t in result["added_tasks"]}, {"focus","private","group","memo"})
+            self.assertEqual({t["source_title"] for t in result["added_tasks"]}, {"focus", "private", "group", "memo"})
             for task in result["added_tasks"]:
                 self.assertEqual((task["scheduled_date"], task["deadline"]), ("2026-12-11", ""))
                 self.assertFalse(evaluate_task_lead_time(task)["has_deadline"])
-        self.assertEqual(len(calls), 12)
+        # focus + private + group hit LLM (memo is deterministic explicit self-checklist -> 3 * 3 = 9 calls)
+        self.assertEqual(len(calls), 9)
         from datetime import date
         from bridge.task_service import today_group
         with patch("bridge.task_service.date") as clock:
@@ -315,12 +326,22 @@ class Upgrade(unittest.TestCase):
                 if line.startswith("{"):
                     item = json.loads(line)["tasks"][0]
                     self.assertEqual(set(item), set(worker.TODO_JSON_SCHEMA["properties"]["tasks"]["items"]["required"]))
-        for group, own, priority, keep in [(True,False,"normal",False),(True,False,"focus",True),
-                                            (False,False,"normal",True),(True,True,"normal",True)]:
-            msg = SimpleNamespace(timestamp=1800000000, text="取回雨伞", is_self=own, msg_id="1", sender_name="test")
-            _, _, prompt = extraction.standalone_input([msg], "group" if group else "private", "a", "demo",
-                                                       {"policies":{"a":{"priority":priority}}})
-            self.assertEqual(bool(prompt), keep)
+        for group, own, priority, text, keep in [
+            (True, False, "normal", "取回雨伞", False),
+            (True, False, "focus", "取回雨伞", True),
+            (False, False, "normal", "取回雨伞", False),
+            (False, False, "normal", "帮我取回雨伞行吗？", True),
+            (True, True, "normal", "取回雨伞", False),
+            (True, True, "normal", "今日任务：取回雨伞", False),  # explicit self-checklist goes to `lists`, not LLM
+        ]:
+            msg = SimpleNamespace(timestamp=1800000000, text=text, is_self=own, msg_id="1", sender_name="test")
+            listed, _, prompt = extraction.standalone_input([msg], "group" if group else "private", "a", "demo",
+                                                            {"policies": {"a": {"priority": priority}}})
+            if text.startswith("今日任务："):
+                self.assertEqual(len(listed), 1)
+                self.assertFalse(prompt)
+            else:
+                self.assertEqual(bool(prompt), keep, (group, own, priority, text))
         for mode, text in (("related", "我已提交报告"), ("list", "请你提交报告"), ("quiet", "今天记得喝水")):
             keep, _ = worker.compact_conversation_for_llm(dict(
                 policy=dict(mode=mode, priority="focus"), messages=[dict(text=text, is_self=True)]

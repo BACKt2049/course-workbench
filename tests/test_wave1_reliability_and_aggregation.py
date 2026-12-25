@@ -319,7 +319,8 @@ class WaveOne(unittest.TestCase):
             with self.s.transaction() as db:
                 providers.configure(db, platform, dict(account_key="test", mode="all"), 0)
                 settings = providers.rule(db, platform, "test")
-            rows = [dict(timestamp=1800000000 + 1000 * i, msg_id=i+1, chat_id="class", text="提交实验报告")
+            step = extraction.SILENCE_GAP_SECONDS + 60
+            rows = [dict(timestamp=1800000000 + step * i, msg_id=i+1, chat_id="class", text="提交实验报告")
                     for i in range(4)]
             meta = dict(account="test", settings=settings)
             with self.subTest(platform=platform), patch.object(
@@ -342,15 +343,18 @@ class WaveOne(unittest.TestCase):
                     self.assertEqual(sum("AI 提炼" in step for step in progress), count)
 
     def test_silence_boundary_does_not_split_followup_or_change_caps(self):
-        for gap in (899, 900, 901):
+        boundary = extraction.SILENCE_GAP_SECONDS
+        for gap in (boundary - 1, boundary, boundary + 1):
             rows = [self.msg(i, "说明", i) for i in range(19)]
             rows.extend(self.msg(20+i, "补充", 18+gap+i) for i in range(3))
             groups = list(extraction._bounded(rows, 20, lambda m: m["text"]))
-            self.assertEqual(list(map(len, groups)), [20, 2] if gap < 900 else [19, 3])
+            self.assertEqual(list(map(len, groups)), [20, 2] if gap < boundary else [19, 3])
             self.assertEqual(sum(groups, []), rows)
-        rows = [{"t": t} for t in ("invalid", "2026-01-01T10:00", "2026-01-02T12:00Z")]
-        for size, lengths in ((1, [3]), (1380, [2, 1]), (1381, [1, 1, 1])):
+        rows = [{"t": t} for t in ("invalid", "2026-01-01T10:00", "2026-01-01T10:05Z")]
+        for size, lengths in ((1, [3]), (1880, [2, 1]), (1881, [1, 1, 1])):
             self.assertEqual(list(map(len, extraction._bounded(rows, 20, lambda m: "x"*size))), lengths)
+        cross_day = [{"t": "2026-01-01T10:00"}, {"t": "2026-01-02T12:00Z"}]
+        self.assertEqual(list(map(len, extraction._bounded(cross_day, 20, lambda m: "x"))), [1, 1])
 
     def test_group_files_do_not_cross_senders_even_with_bad_model_refs(self):
         self.stage(self.msg(1, "交思想汇报", sender="班长"),
@@ -372,11 +376,12 @@ class WaveOne(unittest.TestCase):
             (5, "", False, False, False), (5, "", True, False, True), (5, "a", False, True, False),
         )):
             base = i * 3600
-            self.stage(self.msg(3*i+1, "实验三提交", base, sender, own=own),
+            label = f"实验第{i + 1}次"
+            self.stage(self.msg(3*i+1, f"{label}提交", base, sender, own=own),
                        self.msg(3*i+2, "", base+delta, sender, f"{i}.docx", own))
             if interrupt:
                 self.stage(self.msg(3*i+3, "请提交奖学金申请", base+2, "b"))
-            task, = self.run_queue(lambda _: [dict(title="实验三", quote="实验三提交")])["added_tasks"]
+            task, = self.run_queue(lambda _, lbl=label: [dict(title=lbl, quote=f"{lbl}提交")])["added_tasks"]
             self.assertEqual(bool(self.s.related(task["id"], "attachments")), expected, i)
 
     def test_file_already_evidence_of_other_task_is_not_inferred(self):
@@ -503,7 +508,8 @@ class WaveOne(unittest.TestCase):
 
         # 1. _silent_break handles missing/None timestamps on non-dict objects safely
         self.assertFalse(extraction._silent_break(SimpleNamespace(timestamp=None), SimpleNamespace(timestamp=100)))
-        self.assertTrue(extraction._silent_break(SimpleNamespace(timestamp=100), SimpleNamespace(timestamp=1000)))
+        self.assertFalse(extraction._silent_break(SimpleNamespace(timestamp=100), SimpleNamespace(timestamp=1000)))
+        self.assertTrue(extraction._silent_break(SimpleNamespace(timestamp=100), SimpleNamespace(timestamp=100 + extraction.SILENCE_GAP_SECONDS)))
 
         # 2. Same-sender burst screenshot ($.media.digest, no $.files) auto-links; different sender does NOT
         sid = self.sid

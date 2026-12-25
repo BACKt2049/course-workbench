@@ -30,15 +30,19 @@ def _seed_native_snapshot(folder):
             [(group, "合成班级", "", "course", 0), (user, "本人", "", "", 1)],
         )
     (folder / "message").mkdir(parents=True, exist_ok=True)
-    compressed = zstandard.ZstdCompressor().compress("请明天18:00前提交数据库实验报告".encode())
+    ordinary = zstandard.ZstdCompressor().compress("明天下午确认一下食堂鸡排".encode())
+    self_list = zstandard.ZstdCompressor().compress("今日任务：\n1. 提交数据库实验报告".encode())
     with closing(sqlite3.connect(folder / "message" / "message_0.db")) as db, db:
         db.execute("CREATE TABLE Name2Id(user_name)")
-        db.execute("INSERT INTO Name2Id VALUES(?)", ("wxid_teacher",))
+        db.executemany("INSERT INTO Name2Id VALUES(?)", [("wxid_teacher",), (user,)])
         db.execute(f"""CREATE TABLE {msg_table}(sort_seq,create_time,local_type,message_content,
                    compress_content,status,source,packed_info_data,server_id INTEGER,real_sender_id)""")
-        db.execute(
-            f"INSERT INTO {msg_table} VALUES(1,?,1,CAST(? AS TEXT),NULL,0,'',NULL,9000001,1)",
-            (int(time.time()) - 3600, compressed),
+        db.executemany(
+            f"INSERT INTO {msg_table} VALUES(?,?,1,CAST(? AS TEXT),NULL,?,'',NULL,?,?)",
+            [
+                (1, int(time.time()) - 3700, ordinary, 0, 9000000, 1),
+                (2, int(time.time()) - 3600, self_list, 2, 9000001, 2),
+            ],
         )
     return group, user
 
@@ -226,7 +230,7 @@ def run(setup):
                                 history=[(today - timedelta(days=6)).isoformat(), today.isoformat()])]),
             op_id="clean-selection")
         pulled = sync()
-        assert pulled == dict(ok=True, sessions_checked=1, saved=1, added_count=1), pulled
+        assert pulled == dict(ok=True, sessions_checked=1, saved=2, added_count=1), pulled
         repeated = sync()
         assert repeated["ok"] and repeated["saved"] == repeated["added_count"] == 0, repeated
         with closing(sqlite3.connect((data / "inbox.db").as_uri()+"?mode=ro", uri=True)) as db:
@@ -247,14 +251,14 @@ def run(setup):
         directory = api(exe, "GET", "/api/v1/providers/wechat/conversations")
         assert directory["account_key"] == convs["account_key"] and "secret-preview" not in str(directory)
         assert any(c["name"] == "合成班级" and c["enabled"] for c in directory["conversations"])
-        new_body = zstandard.ZstdCompressor().compress("请明天上午10点前上传体育课报名表".encode())
+        new_body = zstandard.ZstdCompressor().compress("今日任务：\n1. 上传体育课报名表".encode())
         with closing(sqlite3.connect(snapshot / "message/message_0.db")) as db, db:
             name = "Msg_" + hashlib.md5(group.encode(), usedforsecurity=False).hexdigest()
             # The one-off history request has expired. A late arrival before selection
             # must be ignored while the new notification after selection is processed.
-            db.execute(f"INSERT INTO {name} VALUES(2,?,1,CAST(? AS TEXT),NULL,0,'',NULL,9000002,1)",
+            db.execute(f"INSERT INTO {name} VALUES(3,?,1,CAST(? AS TEXT),NULL,0,'',NULL,9000002,1)",
                        (int(time.time()) - 1800, b"outside-scope"))
-            db.execute(f"INSERT INTO {name} VALUES(3,?,1,CAST(? AS TEXT),NULL,0,'',NULL,9000003,1)",
+            db.execute(f"INSERT INTO {name} VALUES(4,?,1,CAST(? AS TEXT),NULL,2,'',NULL,9000003,2)",
                        (int(time.time()), new_body))
         pulled = sync()
         assert pulled == dict(ok=True, sessions_checked=1, saved=1, added_count=1), pulled

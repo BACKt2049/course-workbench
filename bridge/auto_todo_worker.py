@@ -27,6 +27,7 @@ import urllib.error
 import urllib.request
 from .http_client import NoRedirect, local_opener
 from . import wechat_db_client
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -66,9 +67,25 @@ DEFAULT_WECHAT_URL = wechat_db_client.DEFAULT_WECHAT_URL
 
 # Noise-only messages to strip before evaluating a conversation
 NOISE_LINE_RE = re.compile(
-    r"^(\[[^\]]{1,12}\]\s*)+$|^(ok|okk|okok|好|好的|好滴|\+1|啊+|噢+|收到|谢谢|感谢|嗯|嗯嗯|哈哈+|呵+|行|行吧|可以|对|是的|哦|哦哦|[？?！!。，,\.]+)$",
+    r"^(\[[^\]]{1,12}\]\s*)+$|"
+    r"^(ok+|okay|kk+|yes|no|好|好的|好滴|好嘞|好哒|\+\s*1|1+|6+|啊+|噢+|哦+|"
+    r"收到|收到啦|收到了|收到谢谢|谢谢|感谢|多谢|辛苦了|嗯+|哈哈+|呵+|嘿嘿+|笑死|呜呜+|泪目|"
+    r"行|行吧|可以|没问题|对|是的|确实|没错|明白|了解|懂了|知道|知道了|"
+    r"同问|蹲|蹲一个|dd|顶|帮顶|插眼|马住|mark|赞|牛|nb|tql|加油|冲|[？?！!。，,\.~～…]+)$",
     re.IGNORECASE,
 )
+
+PRIVATE_REQUEST_RE = re.compile(r"[?？]|求|帮|请|发我|发给|麻烦|约")
+MAX_COMPACT_MSG_CHARS = 500
+_OPTIONAL_TITLE_PREFIX_RE = re.compile(r"^\[活动通知/可选\]\s*")
+_ORDINAL_PREFIX_RE = re.compile(
+    r"第\s*(\d+|[零一二三四五六七八九十百]+)\s*(周|次|章|节|讲|课|期|批|轮|版|部分|题|组|套|届)"
+)
+_ORDINAL_LABEL_RE = re.compile(
+    r"(实验|作业|任务|测验|考试|阶段|模块|课题|报告|练习|习题|lab|hw|week|part|ch)\s*(\d+|[一二三四五六七八九十]+)",
+    re.IGNORECASE,
+)
+_CN_DIGIT_MAP = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
 
 AD_SENDER_KEYWORDS = ("优惠券", "福利官", "客服", "商城", "秒杀", "返现", "点单", "会员日")
 
@@ -377,9 +394,21 @@ def is_ad_or_ignored_conversation(conv: dict[str, Any]) -> bool:
 
 
 def noise_line(raw):
-    return (not raw or NOISE_LINE_RE.fullmatch(raw.rstrip("！!。，,~～ ")) or not re.search(r"\w", raw)
-            or raw.startswith(("[视频号直播]", "[服务通知] 当前微信版本不支持"))
-            or any(ad in raw for ad in ("返现 ¥", "立即购买", "免单券", "官方点单小程序", "优惠券", "限时秒杀")))
+    text = str(raw or "").strip()
+    return (
+        not text
+        or bool(NOISE_LINE_RE.fullmatch(text.rstrip("！!。，,~～… ")))
+        or not re.search(r"\w", text)
+        or text.startswith((
+            "[视频号直播]",
+            "[服务通知] 当前微信版本不支持",
+            "[聊天记录]",
+            "[转发]",
+            "转发：",
+            "转发:",
+        ))
+        or any(ad in text for ad in ("返现 ¥", "立即购买", "免单券", "官方点单小程序", "优惠券", "限时秒杀"))
+    )
 
 
 def compact_conversation_for_llm(conv: dict[str, Any]) -> tuple[bool, str]:
@@ -419,7 +448,9 @@ def compact_conversation_for_llm(conv: dict[str, Any]) -> tuple[bool, str]:
     policy = conv.get("policy") or {}
     if policy.get("collection", "on") != "on" or policy.get("mode") == "list":
         return False, ""
-    from .extraction import REJECT, checklist, delivery_reply
+    from .extraction import CHECKBOX, REJECT, checklist, delivery_reply
+
+    has_explicit_self_checklist = False
     for m in candidate_msgs:
         is_self, role_label = format_message_role_label(m)
         raw = str(m.get("text") or "").strip()
@@ -427,24 +458,32 @@ def compact_conversation_for_llm(conv: dict[str, Any]) -> tuple[bool, str]:
             continue
         if policy.get("mode") == "quiet" and not re.search(r"截止|提交|@|请你", raw):
             continue
-        direct = (policy.get("priority") == "focus" or not is_group
-                  or (is_self and len(candidate_msgs) == 1))
-        if STRONG_SIGNAL_RE.search(raw) or (direct and policy.get("mode") not in ("quiet", "list")):
+        clipped = raw[:MAX_COMPACT_MSG_CHARS] + ("…" if len(raw) > MAX_COMPACT_MSG_CHARS else "")
+        if STRONG_SIGNAL_RE.search(clipped):
             has_strong_signal = True
+        elif policy.get("mode") not in ("quiet", "list"):
+            if policy.get("priority") == "focus":
+                has_strong_signal = True
+            elif not is_group and not is_self and PRIVATE_REQUEST_RE.search(clipped):
+                has_strong_signal = True
+
+        if is_self:
+            header, parts = checklist(raw)
+            if parts and (header or CHECKBOX.search(raw)):
+                has_explicit_self_checklist = True
 
         ref = f"[message_id={m['event_id']}] " if m.get('event_id') else ""
         ts = str(m.get("t") or "").strip()
-        lines.append(f"{ref}[{ts}] {role_label}: {raw}")
+        lines.append(f"{ref}[{ts}] {role_label}: {clipped}")
         if m.get("accepted_reply"):
             lines.append(f"[我]（仅供理解上一条）: {m['accepted_reply']}")
 
     if not lines:
         return False, ""
 
-    if not has_strong_signal and not any(format_message_role_label(m)[0] and checklist(m["text"])[1]
-                                         for m in candidate_msgs):
+    if not has_strong_signal and not has_explicit_self_checklist:
         return False, ""
-    body = "\n".join(lines)
+    body = "\n".join(lines[-40:])
     conv_type = "群聊" if is_group else "私聊"
     header = f"会话名称：{name}（{conv_type}）\n最新消息（已按真实发件人标明 [我] 与 [对方: ...]）："
     return True, f"{header}\n{body}"
@@ -519,7 +558,10 @@ def extraction_input(conv_digest, existing_titles, done_titles):
         if titles:
             parts.append(label + "（仅供去重）\n" + "\n".join(f"- {t}" for t in titles[:25]))
     parts.append(conv_digest)
-    parts.append('只返回 {"tasks":[...]}，每项引用输入中的 message_id 和连续原文 quote。不生成回复。')
+    parts.append(
+        '只返回严格 JSON：{"tasks":[{"title":"...","detail":"...","deadline":"...","priority":"high|normal|low"}]}。'
+        '无真实事项返回 {"tasks":[]}，不生成回复。'
+    )
     return "\n\n".join(parts)
 
 
@@ -774,15 +816,51 @@ def call_openai_compatible_check_completions(
     return _validate_completion_items(_extract_completed_list(parsed), related_tasks)
 
 
-def is_fuzzy_duplicate(title: str, existing_titles: list[str], threshold: float = 0.68) -> bool:
-    clean = re.sub(r"[\s《》【】\[\]()（）:：,，。！？!?·\-_]+", "", title.lower())
+def _normalize_ordinal_num(token: str) -> str:
+    if token.isdigit():
+        return str(int(token))
+    if token in _CN_DIGIT_MAP:
+        return str(_CN_DIGIT_MAP[token])
+    if token == "十":
+        return "10"
+    if len(token) == 2 and token[0] == "十" and token[1] in _CN_DIGIT_MAP:
+        return str(10 + _CN_DIGIT_MAP[token[1]])
+    if len(token) == 2 and token[1] == "十" and token[0] in _CN_DIGIT_MAP:
+        return str(_CN_DIGIT_MAP[token[0]] * 10)
+    if len(token) == 3 and token[1] == "十" and token[0] in _CN_DIGIT_MAP and token[2] in _CN_DIGIT_MAP:
+        return str(_CN_DIGIT_MAP[token[0]] * 10 + _CN_DIGIT_MAP[token[2]])
+    return token
+
+
+def _ordinal_tokens(text: str) -> list[tuple[str, str]]:
+    tokens: list[tuple[str, str]] = []
+    for num, unit in _ORDINAL_PREFIX_RE.findall(text):
+        tokens.append((unit, _normalize_ordinal_num(num)))
+    for label, num in _ORDINAL_LABEL_RE.findall(text):
+        tokens.append((label.lower(), _normalize_ordinal_num(num)))
+    return tokens
+
+
+def is_fuzzy_duplicate(title: str, existing_titles: Iterable[str], threshold: float = 0.68) -> bool:
+    if not isinstance(title, str) or not title.strip():
+        return False
+    stripped = _OPTIONAL_TITLE_PREFIX_RE.sub("", title.strip())
+    clean = re.sub(r"[\s《》【】\[\]()（）:：,，。！？!?·\-_]+", "", stripped.lower())
     from .task_time import intent_conflict
     if not clean:
         return False
+    title_ordinals = _ordinal_tokens(stripped)
     for old in existing_titles:
-        old_clean = re.sub(r"[\s《》【】\[\]()（）:：,，。！？!?·\-_]+", "", old.lower())
+        if not isinstance(old, str) or not old.strip():
+            continue
+        old_stripped = _OPTIONAL_TITLE_PREFIX_RE.sub("", old.strip())
+        old_clean = re.sub(r"[\s《》【】\[\]()（）:：,，。！？!?·\-_]+", "", old_stripped.lower())
         if not old_clean or intent_conflict(title, old):
             continue
+        if title_ordinals:
+            old_ordinals = _ordinal_tokens(old_stripped)
+            if old_ordinals and title_ordinals != old_ordinals:
+                continue
         if min(len(clean), len(old_clean)) < 4 and clean != old_clean:
             continue
         if clean in old_clean or old_clean in clean:

@@ -654,7 +654,7 @@ class HybridWorkerTests(unittest.TestCase):
                 return {"ok": True, "added_count": 1, "completed_count": 0}
 
             def fake_llm(settings, sys_prompt, user_prompt, **kwargs):
-                if "企业微信" in sys_prompt or "企微" in user_prompt:
+                if "项目评审群" in user_prompt or "企微" in user_prompt:
                     return {
                         "tasks": [
                             {

@@ -213,9 +213,10 @@ const personal = (() => {
     });
   }
 
-  const engineChoice=()=>choice("extractEngine","提炼方式",{
-    rules:"内置规则 · 只在本机处理",auto:"使用已配置引擎（云端 AI 会收到消息正文）"
-  },"rules");
+  const engineChoice=(def="auto")=>choice("extractEngine","提炼方式",{
+    auto:"使用已配置引擎（未配 AI 时用内置规则；云端 AI 会收到消息正文）",
+    rules:"仅用内置规则 · 只在本机处理"
+  },def);
   function pasteWechat(){
     panel("粘贴消息提炼",choice("platform","来源平台",{...providers,manual:"手动"},"wechat")+
       input("chatName","群名（可选）")+
@@ -253,14 +254,29 @@ const personal = (() => {
     try { data=await api(base?base+"preview":"imports/wechat","POST",base?body:{...body,mode:"extract_preview"}); }
     catch(error){pending.remove();throw error;}
     if(!pending.isConnected||!$("drawer").open)return;
-    const engines={rules:"内置规则",llm:"AI 模型",rules_fallback:"AI 未能处理这批消息，已改用内置规则"};
-    result.innerHTML='<p class="note">'+engines[data.engine_used]+' · 解析 '+data.messages_parsed+' 条消息 · '+
-      (data.items.length?data.items.length+' 项待确认':'未发现可执行事项，可修改原文再试')+'</p>'+
-      (data.attachments?.length?'<p>附件 · '+data.attachments.map(a=>esc(a.name)).join("、")+'（未标明归属的附件随每项导入）</p>':'')+
+    const engines={
+      rules:"内置规则",
+      llm:"AI 模型",
+      llm_failed:"AI 提炼失败（未改用规则）",
+      rules_fallback:"AI 未能处理这批消息，已改用内置规则",
+    };
+    const fileNote=data.files_scanned?'已扫描 '+data.files_scanned+' 个文件 · ':'';
+    const partialWarn=data.engine_used!=="llm_failed"&&(data.llm_failed_count||data.fallback_reason)
+      ? ' · 注意：'+(data.llm_failed_count?data.llm_failed_count+' 个文件 AI 提炼失败':'部分 AI 提炼失败')+
+        (data.fallback_reason?'（'+esc(data.fallback_reason)+'）':'')+'（未改用规则）'
+      : '';
+    const statusText=data.engine_used==="llm_failed"
+      ? (engines.llm_failed+(data.fallback_reason?'（'+esc(data.fallback_reason)+'）':'')+' · 请检查 AI 配置后重试，或手动切换为「仅用内置规则」')
+      : ((engines[data.engine_used]||esc(data.engine_used))+' · '+fileNote+'解析 '+data.messages_parsed+' 条消息 · '+
+        (data.items.length?data.items.length+' 项待确认':'未发现可执行事项，可修改原文再试')+partialWarn);
+    result.innerHTML='<p class="note">'+statusText+'</p>'+
+      (data.attachments?.length?'<p>附件 · '+data.attachments.map(a=>esc(a.name)).join("、")+'（仅关联消息中提到的附件，不广播无关图片）</p>':'')+
       data.items.map((item,i)=>'<article class="panel extract-item">'+check("candidate",String(i),"加入第 "+(i+1)+" 项",true)+
         input("title"+i,"标题",item.title)+input("due"+i,"截止时间（可留空）",item.deadline)+
         choice("priority"+i,"优先级",{high:"高",normal:"普通",low:"低"},item.priority)+
-        '<p class="muted">'+esc(item.sender)+' · '+esc(item.sent_at)+'<br>'+esc(item.quote.slice(0,250))+'</p></article>').join("")+
+        '<p class="muted">'+(item.chat_name?esc(item.chat_name)+' · ':'')+esc(item.sender)+' · '+esc(item.sent_at)+
+        (item.matched_attachments?.length?' · 附件：'+esc(item.matched_attachments.join("、")):'')+
+        '<br>'+esc(item.quote.slice(0,250))+'</p></article>').join("")+
       (data.items.length?'<button id="commitPaste" class="primary">确认加入待办</button>':'');
     result.scrollIntoView({block:"start"});
     on("commitPaste",async()=>{
@@ -268,7 +284,9 @@ const personal = (() => {
       if(!items.length||items.some(x=>!x.title))throw Error("请勾选待办并填写标题");
       const button=$("commitPaste");
       const saved=await api(base?base+"commit":"imports/wechat","POST",{...body,items,source_revision:data.source_revision,
-        source_id:data.source_id,input_hash:data.input_hash,...(base?{}:{mode:"extract_commit",file_hash:data.file_hash})});
+        source_id:data.source_id,input_hash:data.input_hash,...(base?{}:{mode:"extract_commit",file_hash:data.file_hash,
+        ...(typeof data.preview_count==="number"?{preview_count:data.preview_count}:{}),
+        ...(data.folder_hash?{folder_hash:data.folder_hash}:{})})});
       if(button.isConnected&&$("drawer").open)$("drawer").close();
       await load();
       toast("新增 "+saved.added_count+" 项待办，重复项已跳过。可在全部任务中查看。");
@@ -314,7 +332,7 @@ const personal = (() => {
       '<button id="setupConnect">选择微信会话</button>'+
       '<h3>③ 选择智能提炼引擎</h3><p>当前 · '+esc(state.provider_label)+' '+esc(state.model)+' '+esc(state.api_key_masked)+'</p>'+
       '<div class="by-grid" id="engineCards">'+
-      [["rules","内置本地规则","推荐 · 免费离线"],["cloud","云端 AI","使用服务商的 API Key"],["local","本机 AI","Ollama / LM Studio"]].map(([id,title,hint])=>
+      [["rules","内置本地规则","免费离线 · 仅清单与手动规则"],["cloud","云端 AI","推荐 · 自动巡检与批量提炼"],["local","本机 AI","推荐 · 本地隐私 Ollama / LM Studio"]].map(([id,title,hint])=>
         '<button class="panel by-provider" data-engine="'+id+'"><strong>'+title+'</strong><small>'+hint+'</small></button>').join("")+
       '</div><div id="engineFields"></div><div class="flex"><button id="testEngine">测试连接</button>'+
       '<button id="saveEngine" class="primary">保存并启用</button></div><p role="status" id="engineResult"></p>');
@@ -414,7 +432,7 @@ const personal = (() => {
       cards.forEach(b=>b.setAttribute("aria-pressed",String(kind===b.dataset.engine)));
       backend="rules";
       if(kind==="rules"){
-        fields.innerHTML="<p>在本机识别截止时间与行动要求，无需安装模型。</p>";
+        fields.innerHTML="<p>免费离线、无需安装模型。自动巡检仅处理本人明确清单（会跳过普通聊天）；如需从普通群聊自动巡检或批量提炼，请配置云端 AI 或本机 AI。粘贴通知与导出导入仍可手动选择内置规则。</p>";
         return;
       }
       const list=kind==="cloud"?state.templates:local;
@@ -523,8 +541,7 @@ const personal = (() => {
       const extract=value("wechatMode")==="extract";
       $("importEngine").hidden=!extract;
       $("uploadWechat").textContent=extract?"开始提炼预览":"导入并查看";
-      $("f-importMode").value="path";
-      $("f-importMode").disabled=extract;
+      $("scanWechat").textContent=extract?"按路径提炼预览":"按路径导入";
     };
     async function submit(byPath){
       const body={expected_revision:0,role:value("importRole")};

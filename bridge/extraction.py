@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from . import ingestion
 from .llm_client import LLMOutputError, llm_error_code
 from .task_service import digest, encode, now
-from .task_time import NEGATED, infer_times, source_clock, intent_conflict
+from .task_time import infer_times, source_clock, intent_conflict
 from .task_prompt import ACK
 
 HEADER = re.compile(
@@ -22,66 +22,175 @@ HEADER = re.compile(
     re.I,
 )
 BULLET = re.compile(
-    r"(?:^|(?<=\s))(?:(?:\d{1,3}|[一二三四五六七八九十]+)[.．、)）](?!\d)|[-*•]|\[ \])\s*", re.M
+    r"(?:^|(?<=\s))(?:(?:\d{1,3}|[一二三四五六七八九十]+)[.．、)）](?!\d)|(?:[-*•]\s*)?\[\s?\]|[-*•])\s*", re.M
 )
+CHECKBOX = re.compile(r"(?:^|(?<=\s))(?:[-*•]\s*)?\[\s?\]\s*", re.M)
 REJECT = re.compile(
     r"^(?:\[?转发|聊天记录|愿望|希望(?!你|您|大家|各位|同学们)|(?:今日|今天|本周)?(?:已完成|复盘|回顾|总结)|想做|帮.+转发)"
 )
 SIGNAL = re.compile(r"取消|不用了|暂缓|推迟|延后|算了|先停")
 SUPPLEMENT = re.compile(r"补充|追加|另需|改为|改到|延期|延到|延至|更正|新增要求|更新模板")
-VERSION = "task-6"
+VERSION = "task-7"
 MAX_BATCH_ATTEMPTS = 5
+MAX_LLM_TASKS_PER_CONVERSATION = 3
+MAX_LLM_TASKS_PER_BATCH = MAX_LLM_TASKS_PER_CONVERSATION
+MAX_RECENT_TITLES_PER_BUCKET = 25
+SILENCE_GAP_SECONDS = 14400
+MAX_BATCH_CHARS = 4000
 
-
-REQUEST = re.compile(
-    r"请你|请您|请大家|请全体|请各位|请同学们|希望你|麻烦你|要求你|务必|记得|别忘了?|提醒你|"
-    r"请(?=于|在|提交|上交|填写|报名|签到|打卡)"
-)
-ACTION = re.compile(
-    r"提交|上交|补交|上传|打印|填写|填报|核对|签到|打卡|报名|参会|开会|交作业|取快递|带上|吃药|发给我|发我|"
-    r"喝(?:水(?P<after>[一二两三四五六七八九十半\d]{1,2}[大小]?杯)?|(?P<before>[一二两三四五六七八九十半\d]{1,2}[大小]?杯)水)"
-)
-NON_REQUEST = re.compile(
-    r"[?？“”「」『』\"]|转发|引用|如果|假如|例如|比如|请问|据说|听说|优惠|广告|点击|链接|扫码|"
-    r"自愿|可选|欢迎|返现|秒杀|限时|https?://|付款|仅供参考|[我还不谁]记得|记得吗|是否|曾经|"
-    r"[@＠](?!全体|所有人)|转告|(?:请|让|叫|提醒)[他她]|已(?:经|交|发|提|完|打卡|报名|签|喝|吃)|"
-    r"(?:交|填|发|上传|打印|报名|签到|打卡|喝|吃)(?:了|过|完)|搞定|没必要|暂停|暂缓|改期|推迟",
+_BARE_STOPWORD_TITLE = re.compile(
+    r"^(?:好|好的|好滴|好嘞|收到|明白|了解|知道了|谢谢|感谢|辛苦|辛苦了|加油|哈哈+|嗯+|哦+|行|行吧|可以|没问题|"
+    r"确认|确认一下|讨论|讨论一下|看看|看一下|了解一下|问一下|说一下|聊一下|联系|联系一下|同步|对齐|回复|回复一下|"
+    r"通知|消息|提醒|注意|事项|待办|任务|安排|准备|整理|补充|更新|检查|跟进|处理|关注|查看|转发|群公告)$",
     re.I,
 )
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_RECENT_PREFIX = re.compile(r"^(?:已完成|未完成)\s+(?:(\d{4}-\d{2}-\d{2})(?:\s+\d{2}:\d{2})?\s+)?(.+)$")
+
+_RULE_BULLET_LINE = re.compile(
+    r"^\s*(?:(?:\d{1,2}|[一二三四五六七八九十]+)[.．、)）](?!\d)|(?:[-*•]\s*)?\[\s?\]|[-*•])\s+\S"
+)
+_RULE_OBLIGATION = re.compile(
+    r"@所有人|@全体(?:成员)?|群公告|重要通知|课程通知|紧急通知|(?<![维修停水停电停网])通知[:：]|"
+    r"请(?:大家|各位|同学们|全体|务必|尽快|按时|及时|于|在|按)|务必|必须|截止|ddl|最迟|最后期限|紧急[:：]|"
+    r"(?:今天|今晚|明天|明晚|后天|本周|下周|周[一二三四五六日天]|星期[一二三四五六日天]|"
+    r"\d{1,2}[月/.-]\d{1,2}[日号]?|\d{1,2}[:：]\d{2}|[一二三四五六七八九十两\d]+点)\s*之?前",
+    re.I,
+)
+_RULE_STRONG_ACTION = re.compile(
+    r"提交|上交|补交|上传|填报|填写|填表|报名|参加|参会|打印|核对|签到|打卡|复习|预习|"
+    r"考试|测验|期中|期末|补考|答辩|调课|补课|停课|开会|例会|组会|汇报|评审|面试|领(?:取)?|"
+    r"缴费|报销|审批|签字|带好|携带|下载(?:课件|资料|附件|表格|模板)|远程(?:协助|帮|安装)|"
+    r"交(?:作业|报告|材料|表|卷|论文|到)"
+)
+_RULE_OBJECT = re.compile(
+    r"作业|大作业|实验|报告|论文|周报|日报|月报|PPT|PDF|课件|资料|附件|模板|表单|表格|问卷|收集表|接龙|"
+    r"报名表|登记表|申请表|名单|数据|材料|文档|代码|练习|试卷|试题|课程|选课|学分|奖学金|竞赛|比赛|"
+    r"项目|评审|方案|合同|发票|报销|会议|例会|组会|讲座|分享会|宣讲会|答辩|考试|测验|调课|补课|"
+    r"签到|考勤|打卡|面试|值班|软件|证件|学生证|准考证|实验室|礼堂|教室|办公室|雨课堂|学习通|教务",
+    re.I,
+)
+_RULE_TIME_ANCHOR = re.compile(
+    r"\d{1,2}[月/]\d{1,2}[日号]?|\d{1,2}[:：]\d{2}|"
+    r"(?:今天|今晚|明天|明晚|后天|本周|下周|周[一二三四五六日天]|星期[一二三四五六日天])\s*"
+    r"(?:上午|中午|下午|晚上|[一二三四五六七八九十两\d]+点|\d{1,2}[:：]\d{2}|之?前)|"
+    r"(?:周|星期)[一二三四五六日天]\s*之?前|截止|ddl|最迟|到期",
+    re.I,
+)
+_RULE_EVENT_NOTICE = re.compile(r"讲座|分享会|宣讲会|报告会|沙龙|招聘会|志愿招募")
+_RULE_HARD_REJECT = re.compile(
+    r"^(?:✅|\[[xX]\])|"
+    r"维修通知|停水通知|停电通知|停网通知|断网通知|施工通知|物业通知|失物招领|寻物启事|捡到|遗失|"
+    r"优惠券|返现|秒杀|限时特惠|立即购买|扫码领|转发抽|拼多多|砍一刀|免费领|广告|"
+    r"^\s*作业\s*[:：]|"
+    r"(?:请|让|叫|提醒)[他她]|转告|"
+    r"^(?:例如|比如|假如|如果|据说|听说|仅供参考)|仅供参考",
+    re.I,
+)
+_RULE_CANCELLED = re.compile(
+    r"已(?:经)?取消|取消了|(?:^|[\s，,。；;！!])(?:不用了|算了|先停|免交)|"
+    r"(?:活动|会议|开会|考试|上课|课程|作业|报告|打卡|签到)[^，,。；;！!\n]{0,8}(?:已?取消|暂停|暂缓|不用交|不用提交|无需提交|不必提交)"
+)
+_RULE_CLAUSE_SKIP = re.compile(
+    r"(?:^|[\s，,。；;！!])(?:我|本人)?已(?:经)?(?:提交|交了|交完|完成|上传|报名|打卡|签到|核对|发给|发送|处理|搞定|办好|做好|解决|填完|打印)|"
+    r"(?:我|本人|已经?|刚|刚才|刚刚|他|她|昨天|帮.{1,4}|已经把.{0,12})(?:已|已经)?(?:交了|提交了|完成了|上传了|报名了|打卡了|签到过|发给了|发给.{1,6}了|发过去了|搞定了|做好了)|"
+    r"(?:提交|交|上传|报名|打卡|签到|填|写|做)(?:了|完|好了|过了)$|"
+    r"(?:不用|无需|无须|不必|不再|取消|暂缓|(?:推迟|延后)(?!到|至)|算了|先停|免交)|"
+    r"不要(?!迟交|迟到|遗漏|漏交|忘记|忘带)|"
+    r"^(?:如果|假如|例如|比如|据说|听说)",
+    re.I,
+)
+_RULE_QUESTION = re.compile(
+    r"[?？]|请问|是不是|要不要|需不需要|能不能|可以吗|行吗|对吗|了吗|吗\s*[。！!~～]?$|呢\s*[。！!~～]?$"
+)
+
+
+def _clean_title(title: str) -> str:
+    return re.sub(r"[\s《》【】\[\]()（）:：,，。！？!?·\-_]+", "", str(title or "").strip())
+
+
+def _is_low_signal_title(title: str) -> bool:
+    raw = str(title or "").strip()
+    clean = _clean_title(raw)
+    if len(clean) < 2:
+        return True
+    if ACK.fullmatch(raw) or _BARE_STOPWORD_TITLE.fullmatch(clean):
+        return True
+    if not _CJK_RE.search(clean) and len(clean) < 4:
+        return True
+    return False
+
+
+def _task_day(item: dict) -> str:
+    for key in ("deadline", "starts_at", "scheduled_date"):
+        val = str(item.get(key) or "").strip()
+        if len(val) >= 10 and val[4:5] == "-" and val[7:8] == "-":
+            return val[:10]
+    return ""
+
+
+def _parse_recent_entry(entry: str) -> tuple[str, str]:
+    text = str(entry or "").strip()
+    m = _RECENT_PREFIX.match(text)
+    if m:
+        return m.group(2).strip(), (m.group(1) or "")
+    return text, ""
+
+
+def _is_duplicate_task(title: str, day: str, seen_records: list[tuple[str, str]], threshold: float = 0.68) -> bool:
+    from .auto_todo_worker import _ordinal_tokens, is_fuzzy_duplicate
+
+    new_ordinals = _ordinal_tokens(title)
+    for old_title, old_day in seen_records:
+        if day and old_day and day != old_day:
+            continue
+        # A generic unnumbered task ("提交实验报告") must not swallow a specifically numbered
+        # round/week/lab task ("提交第3周实验报告" / "提交实验四报告").
+        if new_ordinals and not _ordinal_tokens(old_title):
+            continue
+        if is_fuzzy_duplicate(title, [old_title], threshold=threshold):
+            return True
+    return False
+
+
+def _dedup_records(db, provider=None, account_key=None, limit=300) -> list[tuple[str, str]]:
+    """Return recent (title, day) records for local-only fuzzy dedup (never sent to any LLM)."""
+    rows = db.execute(
+        """SELECT t.title, t.deadline, t.starts_at, t.scheduled_date
+           FROM tasks t
+           WHERE NOT EXISTS (
+               SELECT 1 FROM task_sources ts
+               WHERE ts.task_id = t.task_uuid
+                 AND ts.provider = ?
+                 AND ? IS NOT NULL AND ? != ''
+                 AND ts.account_key != ?
+                 AND ts.account_key NOT IN ('default', 'self-import', 'paste', 'legacy')
+           )
+           ORDER BY t.id DESC LIMIT ?""",
+        (provider or "", account_key, account_key, account_key or "", limit),
+    ).fetchall()
+    out = []
+    for r in rows:
+        day = ""
+        for key in ("deadline", "starts_at", "scheduled_date"):
+            val = str(r[key] or "").strip()
+            if len(val) >= 10 and val[4:5] == "-" and val[7:8] == "-":
+                day = val[:10]
+                break
+        out.append((r["title"], day))
+    return out
+
+
+def _format_recent_row(row) -> str:
+    prefix = "已完成 " if row["status"] == "done" else "未完成 "
+    when = (row["starts_at"] or row["scheduled_date"] or row["deadline"])[:16]
+    title = " ".join(row["title"].split())[:48]
+    return f"{prefix}{when} {title}" if when else f"{prefix}{title}"
 
 
 def missed_request(messages, policy, recent=()):
-    """Only flag a single clear request for review. Never infer a task from a model error."""
-    from .auto_todo_worker import format_message_role_label
-
-    if (len(messages) != 1 or policy.get("collection", "on") != "on"
-            or policy.get("mode", "related") != "related" or policy.get("prompt", "").strip()):
-        return []
-    msg = messages[0]
-    text = msg["text"].strip()
-    request = REQUEST.search(text)
-    if (format_message_role_label(msg)[0] or msg.get("explicit_self") or msg.get("reply_id") or len(text) > 120
-            or NEGATED.search(text) or NON_REQUEST.search(text) or REJECT.search(text) or not request):
-        return []
-    action = ACTION.search(text, request.end())
-    if not action:
-        return []
-    # Keep private names, codes and other quoted text in local evidence only.
-    subject = re.search(r"实验报告|报告|报名表|登记表|申请表|作业|问卷|材料|试卷|论文|周报|名单|表格|课件|证件|学生证|准考证", text)
-    verb = "发送" if action[0] in ("发我", "发给我") else action[0]
-    if verb.startswith("喝"):
-        title = "喝" + (action["after"] or action["before"] or "") + "水"
-    else:
-        title = verb + (subject[0] if subject and subject[0] not in verb else "")
-        if verb in ("带上", "发送") and not subject:
-            return []
-    fields = infer_times(text, msg["t"])
-    day = (fields.get("scheduled_date") or fields.get("deadline") or fields.get("starts_at") or "")[:10]
-    if any(title in t and (not day or day in t) for t in recent):
-        return []
-    fields["decision"] = "candidate"
-    return [dict(title=title if len(title) >= 4 else title + "提醒", owner="我", priority="normal",
-                 detail="请核对原消息中的具体要求。", evidence=[[msg["event_id"], text]], **fields)]
+    """Disabled: never override an explicit empty LLM result with a regex guess."""
+    return []
 
 
 def model_rows(messages):
@@ -122,30 +231,57 @@ def checklist(text):
     header = HEADER.match(text)
     body = text[header.end() :] if header else text
     marks = list(BULLET.finditer(body))
-    if not header and (len(marks) < 2 or body[: marks[0].start()].strip()):
+    has_checkbox = bool(CHECKBOX.search(body))
+    if not header and not has_checkbox and (len(marks) < 2 or body[: marks[0].start()].strip()):
+        return "", []
+    if has_checkbox and not header and (not marks or body[: marks[0].start()].strip()):
         return "", []
     pieces = BULLET.split(body) if marks else body.splitlines()
     return header[1] if header else "", [p.strip() for p in pieces if p.strip()]
 
 
+def explicit_checklist(text):
+    """Return (header, parts) only when the text carries an explicit checklist header or checkbox marker."""
+    header, parts = checklist(text)
+    if parts and (header or CHECKBOX.search(text)):
+        return header, parts
+    return "", []
+
+
+def _message_datetime(msg):
+    raw = msg.get("t") or msg.get("time") or ""
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(str(raw).replace("Z", "+00:00")).replace(tzinfo=None)
+    except (TypeError, ValueError):
+        return None
+
+
 def _silent_break(left, right):
     if not isinstance(left, dict) or not isinstance(right, dict):
         try:
-            return float(right.timestamp) - float(left.timestamp) >= 900
+            t1, t2 = float(left.timestamp), float(right.timestamp)
         except (TypeError, ValueError, AttributeError):
             return False
-    try:
-        before, after = (datetime.fromisoformat(m.get("t") or m.get("time") or "") for m in (left, right))
-        return (after - before).total_seconds() >= 900
-    except (TypeError, ValueError):
+        if t2 - t1 >= SILENCE_GAP_SECONDS:
+            return True
+        try:
+            return datetime.fromtimestamp(t1).date() != datetime.fromtimestamp(t2).date()
+        except (OSError, OverflowError, ValueError):
+            return False
+    before = _message_datetime(left)
+    after = _message_datetime(right)
+    if before is None or after is None:
         return False
+    return (after - before).total_seconds() >= SILENCE_GAP_SECONDS or before.date() != after.date()
 
 
 def _bounded(messages, batch_size, get_text):
     current, size = [], 0
     for m in messages:
         length = len(get_text(m)) + 120
-        if current and (size + length > 3000 or len(current) >= batch_size or _silent_break(current[-1], m)):
+        if current and (size + length > MAX_BATCH_CHARS or len(current) >= batch_size or _silent_break(current[-1], m)):
             yield current
             current, size = [], 0
         current.append(m)
@@ -243,12 +379,13 @@ def classify(conv):
             reasons.append("噪音或广告")
             continue
         header, parts = checklist(text)
+        explicit_self_list = bool(header or CHECKBOX.search(text) or conv.get("account_key") == "self-import")
         if REJECT.search(text) or (
             parts and not own and (header or (group and policy["priority"] != "focus"))
             and not re.search(r"@所有人|请大家|请你|要求|全体|麻烦你|请各位|请同学们|请务必|请于|请在|请按", text)
         ):
             reasons.append("他人清单、转发、回顾或愿望")
-        elif parts and own:
+        elif parts and own and explicit_self_list:
             for part in parts:
                 if len(part) > 500:
                     reasons.append("隔离超长清单项")
@@ -276,10 +413,8 @@ def classify(conv):
     if ordinary:
         reasons.append("命中提炼规则" if keep else "未命中关键词")
     if keep:
-        prompt = (
-            f"内容模式 {policy['mode']}。用户规则 {policy['prompt']}\n{prompt}\n"
-            "每项请返回 message_id 和原文连续片段 quote。日期以对应消息时间为准。"
-        )
+        rule_line = f"内容模式 {policy['mode']}。" + (f"用户规则 {policy['prompt']}\n" if policy["prompt"] else "\n")
+        prompt = f"{rule_line}{prompt}\n相对日期以对应消息时间为准。"
     return lists, ordinary, prompt if keep else "", reasons
 
 
@@ -304,18 +439,24 @@ def standalone_candidates(chat, system, schema, prompt, listed, ordinary, body, 
     from .task_prompt import EXTRACTION_CONTEXT, EXTRACTION_TOKENS
 
     if not body:
-        return listed + standalone_items([], ordinary, recent=recent)
+        return listed + standalone_items([], ordinary, recent=recent, max_items=MAX_LLM_TASKS_PER_BATCH)
     parsed = chat(system, prompt, temperature=0.05, max_tokens=EXTRACTION_TOKENS,
                   num_ctx=EXTRACTION_CONTEXT, ollama_format=schema)
-    return listed + standalone_items(_extract_tasks_list(parsed), ordinary, recent=recent, policy=policy)
+    return listed + standalone_items(
+        _extract_tasks_list(parsed),
+        ordinary,
+        recent=recent,
+        policy=policy,
+        max_items=MAX_LLM_TASKS_PER_BATCH,
+    )
 
 
-def standalone_items(raw, messages, *, policy=None, recent=()):
+def standalone_items(raw, messages, *, policy=None, recent=(), max_items=None):
     # Accept the old single-message adapter shape only without conflicting refs.
     if not isinstance(raw, list):
         raise ValueError("任务输出必须是数组")
-    if not raw and policy is not None:
-        return missed_request(messages, policy, recent)
+    if not raw:
+        return []
     items = []
     for item in raw:
         if isinstance(item, dict):
@@ -327,7 +468,22 @@ def standalone_items(raw, messages, *, policy=None, recent=()):
                 item["priority"] = "normal"
             item.setdefault("deadline", item.get("due_text", ""))
         items.append(item)
-    return normalize(restore_refs(items, messages), messages)
+    normalized = normalize(restore_refs(items, messages), messages)
+    seen = [_parse_recent_entry(r) for r in (recent or ())]
+    limit = max_items if max_items is not None else (MAX_LLM_TASKS_PER_BATCH if policy is not None else None)
+    filtered = []
+    for cand in normalized:
+        title = cand["title"]
+        if _is_low_signal_title(title):
+            continue
+        day = _task_day(cand)
+        if _is_duplicate_task(title, day, seen):
+            continue
+        seen.append((title, day))
+        filtered.append(cand)
+        if limit is not None and len(filtered) >= limit:
+            break
+    return filtered
 
 
 def _fold(text):
@@ -380,6 +536,99 @@ def recover_fragment(text, quote):
     return fragment
 
 
+_ANCHOR_CJK_STOP = frozenset(
+    "的了是在有和我就人都一个上也很到说要去你会着看自己这他她它吧呢呀啊吗哦嗯请把给对从为与及或但而并"
+)
+
+
+def _anchor_tokens(text: str) -> set[str]:
+    """Extract CJK bigrams and alphanumeric words for deterministic message anchoring."""
+    raw = str(text or "").lower()
+    tokens = set(re.findall(r"[a-z0-9]{2,}", raw))
+    for run in re.findall(r"[\u4e00-\u9fff]+", raw):
+        if len(run) == 1:
+            tokens.add(run)
+        else:
+            tokens.update(run[i : i + 2] for i in range(len(run) - 1))
+    return tokens
+
+
+def _anchor_cjk_chars(text: str) -> set[str]:
+    return {ch for ch in _CJK_RE.findall(str(text or "")) if ch not in _ANCHOR_CJK_STOP}
+
+
+def _anchor_evidence(item, messages, *, require_supplement=False):
+    """Deterministically pick the best batch message for a 4-field LLM task."""
+    from .auto_todo_worker import format_message_role_label, noise_line
+    from .task_prompt import STRONG_SIGNAL_RE
+
+    pool = [m for m in messages if str(m.get("text") or "").strip()]
+    if require_supplement:
+        pool = [m for m in pool if SUPPLEMENT.search(m["text"])]
+    if not pool:
+        raise ValueError("缺少有效补充消息" if require_supplement else "缺少可关联消息")
+
+    title = str(item.get("title") or "").strip()
+    detail = str(item.get("detail") or "").strip()
+    deadline = str(item.get("deadline") or "").strip()
+    title_clean = _clean_title(title)
+    title_tokens = _anchor_tokens(title)
+    extra_tokens = _anchor_tokens(f"{detail} {deadline}") - title_tokens
+    cand_cjk = _anchor_cjk_chars(f"{title} {detail}")
+    min_cjk_overlap = 1 if len(_anchor_cjk_chars(title)) <= 2 else 2
+
+    best_msg = None
+    best_score = None
+    for idx, msg in enumerate(pool):
+        text = str(msg.get("text") or "").strip()
+        sender = str(msg.get("sender") or "").strip()
+        msg_tokens = _anchor_tokens(text)
+        sender_tokens = _anchor_tokens(sender) if sender else set()
+        lexical_hit = False
+        score = 0.0
+        if title and title in text:
+            score += 40.0
+            lexical_hit = True
+        elif len(title_clean) >= 4 and title_clean in _clean_title(text):
+            score += 30.0
+            lexical_hit = True
+        if title_tokens:
+            overlap = len(title_tokens & msg_tokens)
+            if overlap:
+                score += overlap * 4.0 + (overlap / len(title_tokens)) * 15.0
+                lexical_hit = True
+            s_overlap = len(title_tokens & sender_tokens)
+            if s_overlap:
+                score += s_overlap * 2.0
+                lexical_hit = True
+        if extra_tokens:
+            e_overlap = len(extra_tokens & (msg_tokens | sender_tokens))
+            if e_overlap:
+                score += min(e_overlap, 8) * 1.5
+                lexical_hit = True
+        if not lexical_hit and cand_cjk:
+            msg_cjk = _anchor_cjk_chars(f"{text} {sender}")
+            cjk_overlap = len(cand_cjk & msg_cjk)
+            if cjk_overlap >= min_cjk_overlap:
+                score += cjk_overlap * 1.5
+                lexical_hit = True
+        if not lexical_hit:
+            continue
+        if STRONG_SIGNAL_RE.search(text):
+            score += 3.0
+        if not noise_line(text) and not ACK.fullmatch(text):
+            score += 2.0
+        if not format_message_role_label(msg)[0]:
+            score += 0.5
+        key = (score, -idx)
+        if best_score is None or key > best_score:
+            best_score = key
+            best_msg = msg
+    if best_msg is None:
+        raise ValueError("无法匹配对应原消息")
+    return best_msg
+
+
 def _candidate(item, by_id):
     if not isinstance(item, dict) or not isinstance(item.get("title"), str) or not item["title"].strip():
         raise ValueError("无效标题")
@@ -387,30 +636,48 @@ def _candidate(item, by_id):
     if any(not isinstance(item.get(k, ""), str) or len(item.get(k, "")) > 64000
            for k in ("detail", "deadline", "quote")) or len(title) > 500:
         raise ValueError("无效字段")
-    ids = item.get("message_ids", [item["message_id"]] if "message_id" in item else [])
-    if (not isinstance(ids, list)
-            or any(not isinstance(i, str) or not i or i not in by_id for i in ids)
-            or ("message_id" in item and item["message_id"] not in ids)):
+    if "message_id" in item and not isinstance(item["message_id"], str):
         raise ValueError("无效的消息引用")
+    has_msg_id = "message_id" in item and bool(item["message_id"])
+    has_msg_ids = "message_ids" in item
+    if has_msg_ids:
+        ids = item["message_ids"]
+        if (not isinstance(ids, list) or not ids
+                or any(not isinstance(i, str) or not i or i not in by_id for i in ids)):
+            raise ValueError("无效的消息引用")
+        if has_msg_id and item["message_id"] not in ids:
+            raise ValueError("无效的消息引用")
+    elif has_msg_id:
+        if item["message_id"] not in by_id:
+            raise ValueError("无效的消息引用")
+        ids = [item["message_id"]]
+    else:
+        ids = []
     quote = item.get("quote", "").strip()
-    if "quote" in item and not quote:
-        raise ValueError("证据为空")
     evidence = [by_id[i] for i in dict.fromkeys(ids)]
     if len(evidence) > 4:
         raise ValueError("关联消息过多")
-    if evidence and "message_id" in item:
+    if evidence and has_msg_id:
         primary = by_id[item["message_id"]]
         evidence = [primary] + [m for m in evidence if m is not primary]
-    if "message_ids" in item and not ids:
-        raise ValueError("无效的消息引用")
     if not evidence:
-        # Legacy adapters may omit IDs. Only an unambiguous exact match is usable.
-        evidence = [m for m in by_id.values() if (quote or title) in m["text"]]
-        if len(evidence) != 1:
-            raise ValueError("缺少唯一引用")
+        if quote:
+            matches = [(m, quote) for m in by_id.values() if quote in m["text"]]
+            if not matches:
+                matches = [(m, q) for m in by_id.values() if (q := recover_fragment(m["text"], quote))]
+            if not matches:
+                raise ValueError("证据片段与原文不符")
+            if "supplement_id" in item:
+                supp_matches = [pair for pair in matches if SUPPLEMENT.search(pair[0]["text"])]
+                if supp_matches:
+                    matches = supp_matches
+            evidence = [matches[0][0]]
+            quote = matches[0][1]
+        else:
+            evidence = [_anchor_evidence(item, list(by_id.values()), require_supplement="supplement_id" in item)]
     first = evidence[0]
     if quote:
-        candidates = evidence[:1] if "message_id" in item else evidence
+        candidates = evidence[:1] if has_msg_id else evidence
         matches = [(m, quote) for m in candidates if quote in m["text"]]
         if not matches:
             matches = [(m, q) for m in candidates if (q := recover_fragment(m["text"], quote))]
@@ -449,7 +716,7 @@ def _candidate(item, by_id):
     return dict(
         title=title, detail=item.get("detail", ""), owner="我",
         priority="low" if title.startswith("[活动通知/可选]") else priority,
-        evidence=[[m["event_id"], quote if quote and quote in m["text"] else m["text"]] for m in evidence],
+        evidence=[[m["event_id"], quote if quote and quote in m["text"] else m["text"][:2000]] for m in evidence],
         **fields,
     )
 
@@ -464,8 +731,9 @@ def normalize(raw, messages, reasons=None, *, targets=()):
             candidate = _candidate(item, by_id)
             if "supplement_id" in item:
                 ref = item["supplement_id"]
-                if (type(ref) is not int or ref not in targets or not item.get("message_id")
-                        or not SUPPLEMENT.search(by_id[item["message_id"]]["text"])):
+                primary_id = candidate["evidence"][0][0]
+                if (type(ref) is not int or ref not in targets or primary_id not in by_id
+                        or not SUPPLEMENT.search(by_id[primary_id]["text"])):
                     raise ValueError("无效补充引用")
                 candidate["supplement_id"] = ref
             out.append(candidate)
@@ -486,33 +754,158 @@ def status_action(item):
     return "complete"
 
 
-def rule_items(messages, *, self_list=False, allow_header=False):
-    """Each candidate retains the exact fragment from its own source clock."""
-    from .sync_engine import _RE_ACTION_KEYWORDS, _RE_HIGH_PRIORITY
-    from .task_time import DUE, MEETING
+def _rule_actionable(text: str) -> bool:
+    stripped = str(text or "").strip()
+    if (not stripped or re.fullmatch(r"(?:【[^】]{1,20}】|\[[^\]]{1,20}\])\s*[:：]?", stripped)
+            or _RULE_QUESTION.search(stripped) or _RULE_HARD_REJECT.search(stripped)
+            or _RULE_CANCELLED.search(stripped)):
+        return False
+    clauses = [c.strip() for c in re.split(r"[，,。；;！!\n]+", stripped) if c.strip()]
+    positive = [c for c in clauses if not _RULE_CLAUSE_SKIP.search(c)]
+    if not positive:
+        return False
+    body = "，".join(positive)
+    has_action = bool(_RULE_STRONG_ACTION.search(body))
+    has_object = bool(_RULE_OBJECT.search(body))
+    has_time = bool(_RULE_TIME_ANCHOR.search(body))
+    has_obligation = bool(_RULE_OBLIGATION.search(body))
+    has_event = bool(_RULE_EVENT_NOTICE.search(body))
+    return (
+        (has_action and (has_object or has_time))
+        or (has_obligation and has_object)
+        or (has_event and has_time)
+    )
 
+
+def _rule_priority(text: str, high_re) -> str:
+    if high_re.search(text):
+        return "high"
+    if _RULE_EVENT_NOTICE.search(text) and not re.search(r"务必|必须|截止|ddl|考试|答辩|提交|上交", text, re.I):
+        return "low"
+    return "normal"
+
+
+def _rule_title_from_unit(unit: str) -> str:
+    lines = [BULLET.sub("", ln.strip(), count=1).strip() for ln in unit.splitlines() if ln.strip()]
+    for ln in lines:
+        if _RULE_STRONG_ACTION.search(ln) or _RULE_OBLIGATION.search(ln) or _RULE_EVENT_NOTICE.search(ln):
+            cleaned = re.sub(r"^(?:【[^】]{1,16}】|\[[^\]]{1,16}\])\s*", "", ln).strip()
+            return (cleaned or ln)[:100]
+    return (lines[0] if lines else unit.strip())[:100]
+
+
+def rule_items(messages, *, self_list=False, allow_header=False):
+    """High-precision offline extractor; each candidate retains an exact substring from its source clock."""
+    from .auto_todo_worker import noise_line
+    from .sync_engine import _RE_HIGH_PRIORITY
+
+    seen: list[tuple[str, str]] = []
     for msg in messages:
-        text = msg["text"]
+        text = str(msg.get("text") or "")
+        whole = text.strip()
+        if not whole:
+            continue
         header, parts = checklist(text)
-        listed = self_list or (allow_header and header)
-        lines = parts if listed and parts else text.splitlines()
-        for line in lines:
-            quote = line.strip()
-            title = BULLET.sub("", quote, count=1).strip()
-            if not title or ACK.fullmatch(title) or REJECT.match(title) or re.search(
-                r"^(?:✅|\[[xX]\])|已(?:经)?(?:提交|交了|完成|取消|上传|报名|发给)|不用|无需|不必|取消|暂缓|推迟", title
-            ):
+        listed = self_list or (allow_header and bool(header or CHECKBOX.search(text)))
+        if listed:
+            lines = parts if parts else [ln.strip() for ln in text.splitlines() if ln.strip()]
+            for line in lines:
+                quote = line.strip()
+                title = BULLET.sub("", quote, count=1).strip()
+                if not title or ACK.fullmatch(title) or REJECT.match(title) or re.match(
+                    r"^(?:✅|\[[xX]\]|已(?:经)?(?:提交|交了|完成|办|取消|上传|报名|发给)|(?:不用|无需|不必|取消|暂缓|推迟)(?!到|至))",
+                    title,
+                ):
+                    continue
+                fields = infer_times(title[:2000], msg["t"], header=header)
+                fields["decision"] = "candidate"
+                yield dict(
+                    title=title[:100],
+                    detail=title[:2000] if len(title) > 100 else "",
+                    owner="我",
+                    priority="high" if _RE_HIGH_PRIORITY.search(title) else "normal",
+                    evidence=[[msg["event_id"], quote[:2000]]],
+                    **fields,
+                )
+            continue
+
+        if noise_line(whole) or ACK.fullmatch(whole) or REJECT.search(whole) or _RULE_HARD_REJECT.search(whole):
+            continue
+
+        non_empty = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        bullet_lines = [ln for ln in non_empty if _RULE_BULLET_LINE.match(ln)]
+        if len(bullet_lines) >= 2:
+            intro = "" if _RULE_BULLET_LINE.match(non_empty[0]) else non_empty[0]
+            if intro and (_RULE_HARD_REJECT.search(intro) or _RULE_CANCELLED.search(intro) or REJECT.search(intro)):
                 continue
-            if not listed and (re.search(r"[?？]|请问|例如|比如|广告|返现|秒杀", title)
-                               or not (ACTION.search(title) or REQUEST.search(title)
-                                       or _RE_ACTION_KEYWORDS.search(title) or DUE.search(title)
-                                       or MEETING.search(title) or re.search(r"请.{0,12}(?:完成|交|填|参加|带)", title))):
+            for line in bullet_lines:
+                quote = line.strip()
+                title = BULLET.sub("", quote, count=1).strip()
+                if not title or ACK.fullmatch(title) or REJECT.match(title) or _is_low_signal_title(title):
+                    continue
+                if not _rule_actionable(title):
+                    continue
+                fields = infer_times(title[:2000], msg["t"], header=intro)
+                day = _task_day(fields)
+                if _is_duplicate_task(title[:100], day, seen):
+                    continue
+                seen.append((title[:100], day))
+                fields["decision"] = "candidate"
+                yield dict(
+                    title=title[:100],
+                    detail=title[:2000] if len(title) > 100 else "",
+                    owner="我",
+                    priority=_rule_priority(title, _RE_HIGH_PRIORITY),
+                    evidence=[[msg["event_id"], quote[:2000]]],
+                    **fields,
+                )
+            continue
+
+        if len(non_empty) >= 2:
+            actionable_lines = [
+                ln for ln in non_empty
+                if not (noise_line(ln) or ACK.fullmatch(ln) or REJECT.search(ln)) and _rule_actionable(ln)
+            ]
+            if len(actionable_lines) >= 2:
+                for line in actionable_lines:
+                    title = _rule_title_from_unit(line)
+                    if _is_low_signal_title(title):
+                        continue
+                    fields = infer_times(line[:2000], msg["t"])
+                    day = _task_day(fields)
+                    if _is_duplicate_task(title, day, seen):
+                        continue
+                    seen.append((title, day))
+                    fields["decision"] = "candidate"
+                    yield dict(
+                        title=title,
+                        detail=line[:2000] if len(line) > len(title) else "",
+                        owner="我",
+                        priority=_rule_priority(line, _RE_HIGH_PRIORITY),
+                        evidence=[[msg["event_id"], line[:2000]]],
+                        **fields,
+                    )
                 continue
-            fields = infer_times(title[:2000], msg["t"], header=header if listed else "")
-            fields["decision"] = "candidate"
-            yield dict(title=title[:100], detail=title[:2000] if len(title) > 100 else "", owner="我",
-                       priority="high" if _RE_HIGH_PRIORITY.search(title) else "normal",
-                       evidence=[[msg["event_id"], quote[:2000]]], **fields)
+
+        if not _rule_actionable(whole):
+            continue
+        title = _rule_title_from_unit(whole)
+        if _is_low_signal_title(title):
+            continue
+        fields = infer_times(whole[:2000], msg["t"])
+        day = _task_day(fields)
+        if _is_duplicate_task(title, day, seen):
+            continue
+        seen.append((title, day))
+        fields["decision"] = "candidate"
+        yield dict(
+            title=title,
+            detail=whole[:2000] if len(whole) > len(title) else "",
+            owner="我",
+            priority=_rule_priority(whole, _RE_HIGH_PRIORITY),
+            evidence=[[msg["event_id"], whole[:2000]]],
+            **fields,
+        )
 
 
 def extract(conv, settings, invoke, check, existing):
@@ -526,14 +919,25 @@ def extract(conv, settings, invoke, check, existing):
         conv, messages=[dict(m, t=source_clock(m["t"], conv["policy"]["timezone"])) for m in conv["messages"]]
     )
     items, ordinary, prompt, reasons = classify(conv)
+    self_checklist_count = len(items)
+    seen_records = [_parse_recent_entry(entry) for entry in conv.get("recent_titles", ())]
     resolutions = []
     if settings.get("backend") == "rules" and not settings.get("legacy_only"):
-        # Preserve explicit self-list acceptance in the offline list importer.
+        # Auto-patrol never guesses tasks from ordinary chat with regex;
+        # offline mode only accepts deterministic explicit self-checklists.
         if invoke is not None:
             for item in items:
                 item["decision"] = "candidate"
-        items.extend(rule_items(ordinary))
-        return dict(tasks=items, resolutions=[], reasons=[*reasons, "内置规则"], model_used=False, retry=False)
+        if ordinary:
+            reasons.append("自动巡检需配置 AI 模型（内置规则仅处理本人清单）")
+        return dict(
+            tasks=items,
+            resolutions=[],
+            reasons=[*reasons, "内置规则"],
+            model_used=False,
+            retry=False,
+            self_checklist_count=self_checklist_count,
+        )
     if settings.get("legacy_only") and ordinary:
         # The legacy sync entry point only runs the offline extractor, in the same
         # per-message transaction and evidence path as the main worker.
@@ -546,42 +950,78 @@ def extract(conv, settings, invoke, check, existing):
                 items.extend(normalize([dict(item, message_id=m["event_id"])], [m]))
         prompt = ""
     retry = False
+    model_used = False
     if prompt:
-        model_allowed(conv["policy"], settings)
-        if conv.get("recent_titles"):
-            prompt = "同一会话中已有的事项（仅供去重，不作为新任务或证据）\n" + "\n".join(
-                conv["recent_titles"][-10:]
-            ) + "\n\n" + prompt
+        batch_cap = max(0, int(conv.get("cycle_new_budget", MAX_LLM_TASKS_PER_CONVERSATION)))
         targets = {}
         if any(SUPPLEMENT.search(m["text"]) for m in ordinary):
             targets = {r["id"]: r["title"] for r in conv.get("supplement_targets", existing)[:10]}
+        if batch_cap == 0 and not targets:
+            reasons.append("已达单会话提炼上限，跳过后续普通提炼")
+        else:
+            model_allowed(conv["policy"], settings)
+            model_used = True
+            recent = conv.get("recent_titles") or []
+            if recent:
+                open_recent = [t for t in recent if not str(t).startswith("已完成")][-MAX_RECENT_TITLES_PER_BUCKET:]
+                done_recent = [t for t in recent if str(t).startswith("已完成")][-MAX_RECENT_TITLES_PER_BUCKET:]
+                blocks = []
+                if open_recent:
+                    blocks.append(
+                        "同一会话中已有未完成事项（仅供去重，严禁重复输出，不作为新任务或证据）\n"
+                        + "\n".join(open_recent)
+                    )
+                if done_recent:
+                    blocks.append(
+                        "同一会话中已完成事项（用户已打勾，严禁重开或再次提醒，不作为证据）\n"
+                        + "\n".join(done_recent)
+                    )
+                if blocks:
+                    prompt = "\n\n".join(blocks) + "\n\n" + prompt
             if targets:
                 prompt = "可补充事项（只提供编号和标题）\n" + "\n".join(
                     f"supplement_id={key} " + " ".join(title.split())[:48] for key, title in targets.items()
                 ) + "\n" + prompt
-        raw = restore_refs(invoke(prompt), ordinary)
-        # Older injected extractors and the QQ/WeCom due_text format had no
-        # reference field. Bind only when there is exactly one input message.
-        if len(ordinary) == 1 and isinstance(raw, list):
-            raw = [
-                dict(item, message_id=ordinary[0]["event_id"])
-                if isinstance(item, dict) and (settings.get("legacy_extractor") or "due_text" in item)
-                and not item.keys() & {"message_id", "message_ids", "quote"} else item
-                for item in raw
-            ]
-        normalized = normalize(raw, ordinary, reasons, targets=targets)
-        # One message can also request unrelated work. Suppress only duplicate titles.
-        supplemented = {(t["evidence"][0][0], title) for t in normalized if "supplement_id" in t
-                        for title in (t["title"], targets[t["supplement_id"]])}
-        items.extend(t for t in normalized
-                     if "supplement_id" in t or (t["evidence"][0][0], t["title"]) not in supplemented)
-        if raw == [] and not items:
-            # The original batch may include a delivery reply that classify()
-            # intentionally omitted. Never recover a request in isolation then.
-            if len(conv["messages"]) == 1:
-                items.extend(missed_request(ordinary, conv["policy"], conv.get("recent_titles", ())))
-            reasons.append("明确请求转待确认" if items else "模型未返回待办")
-        retry = bool(raw and not items)
+            raw = restore_refs(invoke(prompt), ordinary)
+            # Older injected extractors and the QQ/WeCom due_text format had no
+            # reference field. Bind only when there is exactly one input message.
+            if len(ordinary) == 1 and isinstance(raw, list):
+                raw = [
+                    dict(item, message_id=ordinary[0]["event_id"])
+                    if isinstance(item, dict) and (settings.get("legacy_extractor") or "due_text" in item)
+                    and not item.keys() & {"message_id", "message_ids", "quote"} else item
+                    for item in raw
+                ]
+            normalized = normalize(raw, ordinary, reasons, targets=targets)
+            # One message can also request unrelated work. Suppress only duplicate titles.
+            supplemented = {(t["evidence"][0][0], title) for t in normalized if "supplement_id" in t
+                            for title in (t["title"], targets[t["supplement_id"]])}
+            llm_new_count = 0
+            capped_logged = False
+            for t in normalized:
+                if "supplement_id" in t:
+                    items.append(t)
+                    continue
+                if (t["evidence"][0][0], t["title"]) in supplemented:
+                    continue
+                if _is_low_signal_title(t["title"]):
+                    reasons.append("过滤低信号碎片")
+                    continue
+                day = _task_day(t)
+                if _is_duplicate_task(t["title"], day, seen_records):
+                    reasons.append("模糊去重跳过")
+                    continue
+                if llm_new_count >= batch_cap:
+                    if not capped_logged:
+                        reasons.append(f"单会话提炼超出上限，保留前 {MAX_LLM_TASKS_PER_CONVERSATION} 项")
+                        capped_logged = True
+                    continue
+                seen_records.append((t["title"], day))
+                items.append(t)
+                llm_new_count += 1
+            if raw == [] and not items:
+                reasons.append("模型未返回待办")
+            retry = bool(raw and not normalized)
     signals = [m for m in ordinary if COMPLETION_SIGNAL_RE.search(m["text"]) or SIGNAL.search(m["text"])]
     if signals and existing and check:
         model_allowed(conv["policy"], settings)
@@ -606,7 +1046,14 @@ def extract(conv, settings, invoke, check, existing):
             if item["action"] == "complete" and not m["is_self"] and conv.get("is_group"):
                 continue
             resolutions.append(item)
-    return dict(tasks=items, resolutions=resolutions, reasons=reasons, model_used=bool(prompt), retry=retry and not resolutions)
+    return dict(
+        tasks=items,
+        resolutions=resolutions,
+        reasons=reasons,
+        model_used=model_used,
+        retry=retry and not resolutions,
+        self_checklist_count=self_checklist_count,
+    )
 
 
 def bind(db, task, refs, sid):
@@ -673,9 +1120,11 @@ def _supplement(service, db, sid, fields, refs):
                    {"event_ids": [eid for eid, _ in refs], "files": added})
 
 
-def apply(store, conv, output, batch_id, limit):
+def apply(store, conv, output, batch_id, limit, *, counts=None):
     service, sid = store.service, conv["source_id"]
     added, resolved = [], []
+    non_checklist_created = 0
+    cycle_budget = conv.get("cycle_new_budget")
     with service.transaction() as db:
         if not db.execute(
             "SELECT 1 FROM sources WHERE source_id=? AND revision=?", (sid, conv["revision"])
@@ -690,12 +1139,24 @@ def apply(store, conv, output, batch_id, limit):
             raise ValueError("结果已被其他巡检更新")
         start = saved.get("applied", 0)
         stop = min(start + limit, len(output["tasks"]))
-        for raw in output["tasks"][start:stop]:
+        checklist_count = int(output.get("self_checklist_count") or 0)
+        seen_records = _dedup_records(db, conv["provider"], conv["account_key"])
+        for idx in range(start, stop):
+            raw = output["tasks"][idx]
             fields = dict(raw)
             refs = fields.pop("evidence")
             if "supplement_id" in fields:
                 _supplement(service, db, sid, fields, refs)
                 continue
+            is_self_checklist = idx < checklist_count
+            day = _task_day(fields)
+            if not is_self_checklist:
+                if cycle_budget is not None and non_checklist_created >= cycle_budget:
+                    continue
+                if _is_low_signal_title(fields["title"]):
+                    continue
+                if _is_duplicate_task(fields["title"], day, seen_records):
+                    continue
             identity = digest([sorted(refs), fields["title"]])
             key = (conv["provider"], conv["account_key"], conv["talker"], "message", identity)
             if refs:
@@ -725,6 +1186,9 @@ def apply(store, conv, output, batch_id, limit):
             link_files(db, task.task_uuid)
             if created:
                 added.append(asdict(task))
+                seen_records.append((task.title, _task_day(asdict(task))))
+                if not is_self_checklist:
+                    non_checklist_created += 1
         output["applied"] = stop
         remaining = len(output["tasks"]) - stop
         if remaining:
@@ -733,6 +1197,8 @@ def apply(store, conv, output, batch_id, limit):
                 (encode(output), now(), batch_id),
             )
             db.execute("UPDATE source_events SET state='queued',error='' WHERE batch_id=?", (batch_id,))
+            if counts is not None:
+                counts["non_checklist_added"] = counts.get("non_checklist_added", 0) + non_checklist_created
             return added, [], stop - start, remaining
         from .delivery import observe
 
@@ -754,6 +1220,8 @@ def apply(store, conv, output, batch_id, limit):
         )
         db.execute("UPDATE sources SET last_processed=? WHERE source_id=?", (now(), sid))
         ingestion.expire(db, sid, conv["policy"])
+    if counts is not None:
+        counts["non_checklist_added"] = counts.get("non_checklist_added", 0) + non_checklist_created
     return added, resolved, stop - start, 0
 
 
@@ -862,9 +1330,10 @@ def process(store, conv, settings, invoke, check, existing, *, budget=None, stat
                 if output["retry"] and row["attempts"] <= 1:
                     return [], [], used
         added, resolved = [], []
+        counts = {}
         while budget is None or stats["batches"] < budget:
             created, changed, processed, remaining = apply(
-                store, conv, output, batch, conv["policy"]["batch_size"]
+                store, conv, output, batch, conv["policy"]["batch_size"], counts=counts
             )
             added.extend(created)
             resolved.extend(changed)
@@ -873,6 +1342,7 @@ def process(store, conv, settings, invoke, check, existing, *, budget=None, stat
             stats["remaining"] = remaining
             if not remaining:
                 break
+        stats["non_checklist_added"] = counts.get("non_checklist_added", 0)
         return added, resolved, used
     except Exception as exc:
         with store.service.transaction() as db:
@@ -982,10 +1452,10 @@ def run_queue(
             scoped = model_tasks(db, conv["source_id"])
             if any(SUPPLEMENT.search(m["text"]) for m in conv["messages"]):
                 conv["supplement_targets"] = model_tasks(db, conv["source_id"], supplements=True)
-            conv["recent_titles"] = [
-                ("已完成 " if row["status"] == "done" else "未完成 ")
-                + (row["starts_at"] or row["scheduled_date"] or row["deadline"])[:16]
-                + " " + " ".join(row["title"].split())[:48] for row in reversed(scoped[:10])
+            open_scoped = [row for row in scoped if row["status"] != "done"][:MAX_RECENT_TITLES_PER_BUCKET]
+            done_scoped = [row for row in scoped if row["status"] == "done"][:MAX_RECENT_TITLES_PER_BUCKET]
+            conv["recent_titles"] = [_format_recent_row(row) for row in reversed(open_scoped)] + [
+                _format_recent_row(row) for row in reversed(done_scoped)
             ]
             existing = [
                 {key: r[key] for key in ("id", "title", "detail", "deadline")}
@@ -1009,6 +1479,7 @@ def run_queue(
 
     # ingestion.queued is stable, focus first. Failed streams are not requeued.
     active = deque(source_batches(conv) for conv in convs)
+    conv_llm_added = defaultdict(int)
     while active and processed < budget:
         stream = active.popleft()
         item = next(stream, None)
@@ -1025,10 +1496,11 @@ def run_queue(
             rem = max(0, total_queued - handled_msgs)
             on_progress(f"AI 提炼中 · 第 {processed + 1} 批（待处理约 {rem} 条）")
         stats = {}
+        remaining_cap = max(0, MAX_LLM_TASKS_PER_CONVERSATION - conv_llm_added[conv["source_id"]])
         try:
             created, changed, used = process(
                 store,
-                dict(conv, messages=msgs),
+                dict(conv, messages=msgs, cycle_new_budget=remaining_cap),
                 settings,
                 invoke,
                 check,
@@ -1042,6 +1514,7 @@ def run_queue(
                 continue
             if stats.get("remaining"):
                 blocks.appendleft(msgs)
+            conv_llm_added[conv["source_id"]] += stats.get("non_checklist_added", 0)
             added.extend(created)
             resolved.extend(changed)
             sent += int(used)
@@ -1053,8 +1526,11 @@ def run_queue(
                 conv["supplement_targets"][:0] = [
                     {"id": t["id"], "title": t["title"]} for t in created if t["decision"] == "accepted"
                 ]
-            conv["recent_titles"].extend("未完成 " + " ".join(t["title"].split())[:48]
-                                         for t in created if t["decision"] == "accepted")
+            for t in created:
+                if t["decision"] == "accepted":
+                    when = (t.get("starts_at") or t.get("scheduled_date") or t.get("deadline") or "")[:16]
+                    title = " ".join(t["title"].split())[:48]
+                    conv["recent_titles"].append(f"未完成 {when} {title}" if when else f"未完成 {title}")
             active.append(stream)
         except Exception as exc:
             errors.append({"source_id": conv["source_id"], "error": llm_error_code(exc)})

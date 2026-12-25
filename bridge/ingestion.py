@@ -19,7 +19,7 @@ DEFAULTS = dict(
     timezone="local",
     prompt="",
     keywords="",
-    batch_size=20,
+    batch_size=40,
     auto_list=True,
     history=[],
 )
@@ -53,7 +53,7 @@ def validate_policy(policy):
                 raise ValueError("时区不可用") from exc
         if isinstance(value, str) and len(value) > 2000:
             raise ValueError("规则过长")
-    if not 1 <= policy.get("batch_size", 20) <= 100 or not 0 <= policy.get("retain_days", 30) <= 3650:
+    if not 1 <= policy.get("batch_size", 40) <= 100 or not 0 <= policy.get("retain_days", 30) <= 3650:
         raise ValueError("规则数值超出范围")
     return {**DEFAULTS, **policy}
 

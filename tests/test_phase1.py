@@ -59,12 +59,15 @@ class PhaseOne(unittest.TestCase):
             self.assertTrue(self.post("setup/test-engine", backend="rules")["ok"])
             result = patrol.run(cfg, self.store, dict(ok=True, new_conversations=[
                 dict(talker="class", name="班级", messages=[
-                    dict(seq=1, sender="老师", time="2026-12-10 10:00:00", text="请明天 18:00 前提交实验报告")])]),
+                    dict(seq=1, sender="老师", time="2026-12-10 10:00:00", text="请明天 18:00 前提交实验报告"),
+                    dict(seq=2, sender="我", is_self=True, time="2026-12-10 10:05:00",
+                         text="今日任务：\n1. 明天 18:00 前提交实验报告")])]),
                 None, None, self.root / "watermarks", self.root / "pending")
             self.assertTrue(result["ok"], result["llm_errors"])
             self.assertFalse(result["llm_errors"])
             task, = result["added_tasks"]
             self.assertEqual(task["decision"], "candidate")
+            self.assertEqual(task["title"], "明天 18:00 前提交实验报告")
             self.assertTrue(self.store.service.related(task["id"], "evidence"))
             start.assert_not_called()
             call.assert_not_called()
@@ -96,8 +99,9 @@ class PhaseOne(unittest.TestCase):
         self.post("setup/engine", backend="deepseek", api_key="synthetic")
         with patch.object(llm_client, "chat_json_completion") as call:
             preview = self.post("imports/paste/preview", chat_name="合成", raw_text=CHAT)
-            self.assertEqual(preview["engine_used"], "rules_fallback")
-            self.assertEqual(len(preview["items"]), 2)
+            self.assertEqual(preview["engine_used"], "llm_failed")
+            self.assertEqual(preview["fallback_reason"], "PermissionError")
+            self.assertEqual(preview["items"], [])
             call.assert_not_called()
 
     def test_models_endpoint_and_deepseek_official_url(self):
@@ -318,7 +322,9 @@ class PhaseOne(unittest.TestCase):
         result = ingest_wecom_text(CHAT, worker_cfg=dict(backend="openai_compatible"), **args)
         self.assertIn("微信", calls[0])
         self.assertNotIn("企微", calls[0])
-        self.assertEqual((result["engine_used"], result["fallback_reason"]), ("rules_fallback", "TimeoutError"))
+        self.assertFalse(result["ok"])
+        self.assertEqual((result["engine_used"], result["fallback_reason"]), ("llm_failed", "TimeoutError"))
+        self.assertEqual(result["added_count"], 0)
         result = ingest_wecom_text(CHAT, worker_cfg=dict(backend="rules"), **args)
         self.assertEqual(result["engine_used"], "rules")
         self.assertEqual(len(calls), 1)
@@ -339,22 +345,30 @@ class PhaseOne(unittest.TestCase):
 
     def test_zip_upload_evidence_and_materials(self):
         path = self.root / "合成记录.zip"
+        chat = CHAT.replace("提交 C/C++ 实验报告", "提交 C/C++ 实验报告，模板见表格.pdf")
         with ZipFile(path, "w") as z:
-            z.writestr("聊天记录.txt", CHAT)
+            z.writestr("聊天记录.txt", chat)
             z.writestr("表格.pdf", b"fixture")
         upload = dict(name=path.name, content=base64.b64encode(path.read_bytes()).decode())
         before = self.snapshot()
         preview = self.post("imports/wechat", mode="extract_preview", **upload)
         self.assertEqual(before, self.snapshot())
         self.assertEqual(preview["attachments"][0]["name"], "表格.pdf")
+        self.assertEqual(preview["items"][0]["matched_attachments"], ["表格.pdf"])
+        self.assertEqual(preview["items"][1]["matched_attachments"], [])
         confirmed = dict(upload, mode="extract_commit", **preview)
         result = self.post("imports/wechat", **confirmed)
         self.assertEqual(result["added_count"], 2)
         self.assertEqual(self.post("imports/wechat", **confirmed)["added_count"], 0)
+        by_cpp = [t for t in result["added_tasks"] if "C/C++" in t["title"]]
+        by_tcp = [t for t in result["added_tasks"] if "TCP/IP" in t["title"]]
+        self.assertEqual((len(by_cpp), len(by_tcp)), (1, 1))
         for task in result["added_tasks"]:
             self.assertEqual(len(self.store.service.related(task["id"], "evidence")), 1)
-            folder = TaskContextBuilder(self.store.service).folder(task["task_uuid"])
-            self.assertEqual((folder / "attachments" / "表格.pdf").read_bytes(), b"fixture")
+        cpp_folder = TaskContextBuilder(self.store.service).folder(by_cpp[0]["task_uuid"])
+        tcp_folder = TaskContextBuilder(self.store.service).folder(by_tcp[0]["task_uuid"])
+        self.assertEqual((cpp_folder / "attachments" / "表格.pdf").read_bytes(), b"fixture")
+        self.assertFalse((tcp_folder / "attachments" / "表格.pdf").exists())
 
     def test_neon_phase1_counterexamples_bool_ref_and_no_db_hold_during_probe(self):
         preview = self.post("imports/paste/preview", raw_text=CHAT)

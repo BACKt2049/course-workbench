@@ -467,9 +467,10 @@ class AutoTodoWorkerTests(unittest.TestCase):
             self.assertTrue(res["ok"])
             self.assertFalse(res["draft_reply_enabled"])
             self.assertEqual(res["drafts_created"], 0)
-            self.assertEqual(res["added_count"], 2)
+            # Completed task "找小张取回竞赛小车" must NOT be reopened/duplicated across groups
+            self.assertEqual(res["added_count"], 1)
             self.assertEqual(store.service.get(done_task.id).status, "done")
-            self.assertEqual(len([t for t in store.list_tasks(False) if t.title == done_task.title]), 1)
+            self.assertEqual([t for t in store.list_tasks(False) if t.title == done_task.title], [])
             by_title = {t.title: t for t in store.list_tasks(include_done=True)}
             self.assertEqual(by_title["找小张取回竞赛小车"].status, "done")
             self.assertEqual(by_title["[活动通知/可选] 秋季读书分享会报名"].priority, "low")

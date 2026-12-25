@@ -658,25 +658,34 @@ print('done')
             sid = ingestion.register(db, "wecom", "paste", "讨论组", "讨论组")
             ingestion.configure(db, sid, {"model": "local"}, 1)
 
-        def paste():
+        def paste(*, use_llm=True):
             return ingest_wecom_text(
                 "明天下午 2 点之前请提交实验数据",
                 store=self.store,
                 chat_name="讨论组",
                 worker_cfg={"backend": "deepseek", "llm_backend": "deepseek"},
                 llm_fn=lambda *a, **kw: self.fail("remote send"),
+                use_llm=use_llm,
             )
+
+        blocked = paste(use_llm=True)
+        self.assertFalse(blocked["ok"])
+        self.assertEqual(blocked["engine_used"], "llm_failed")
+        self.assertEqual(blocked["extractor"], "none")
+        self.assertEqual(blocked["llm_fallback_reason"], "PermissionError")
+        self.assertEqual(blocked["added_count"], 0)
+        with self.s.transaction() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM source_events").fetchone()[0], 0)
 
         with patch.object(self.s, "create", side_effect=ValueError):
             with self.assertRaises(ValueError):
-                paste()
+                paste(use_llm=False)
         with self.s.transaction() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM source_events").fetchone()[0], 0)
-        result = paste()
+        result = paste(use_llm=False)
         self.assertEqual(result["extractor"], "rules")
-        self.assertEqual(result["llm_fallback_reason"], "PermissionError")
         self.assertGreater(result["added_count"], 0)
-        self.assertEqual(paste()["added_count"], 0)
+        self.assertEqual(paste(use_llm=False)["added_count"], 0)
         self.assertTrue(self.s.related(result["added_tasks"][0]["id"], "evidence"))
 
     def test_offsetless_adapter_reopens_saturated_window(self):
