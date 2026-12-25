@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bridge.storage_paths import relocated_wecom_path, resolve_storage_roots
 from bridge.json_files import read_object, write_json
 import os
 from dataclasses import asdict, dataclass, field
@@ -23,11 +24,7 @@ _WECOM_DB_PRIORITY = (
 
 def get_wecom_home_dir() -> Path:
     """Return isolated runtime data directory (`~/.wechat_agent_bridge` or `WECOM_TODO_HOME`)."""
-    override = os.environ.get("WECOM_TODO_HOME", "").strip()
-    if override:
-        base = Path(override).expanduser()
-    else:
-        base = Path.home() / ".wechat_agent_bridge"
+    base = resolve_storage_roots()["wecom"]
     base.mkdir(parents=True, exist_ok=True)
     return base
 
@@ -337,6 +334,10 @@ def load_wecom_config(
     """Load `WeComConfig` from `wecom_config.json` and overlay `WECOM_*` environment variables."""
     cfg_path = Path(path).expanduser() if path is not None else get_wecom_config_path()
     merged = read_object(cfg_path)
+    if path is None:
+        for key, filename in (("inbox_db_path", "wecom_inbox.db"), ("drop_dir", "wecom_drop")):
+            if key in merged:
+                merged[key] = relocated_wecom_path(merged[key], filename)
 
     if apply_env:
         for env_key, field_name, kind in _ENV_FIELD_MAP:

@@ -39,7 +39,7 @@ def verify_bridge(payload, root):
 
     archive = CArchiveReader(str(payload / "BeiyangWorkbench.exe")).open_embedded_archive("PYZ.pyz")
     required = {"bridge.wechat_cli_reader", "bridge.wechat_sqlite_reader", "bridge.wechat_db_client",
-                "bridge.providers", "bridge.ingestion", "bridge.engine_setup"}
+                "bridge.providers", "bridge.ingestion", "bridge.engine_setup", "bridge.storage_paths"}
     if not required.issubset(archive.toc):
         raise ValueError("Incomplete workbench reader package")
     for name in archive.toc:

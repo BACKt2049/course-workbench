@@ -1,10 +1,14 @@
 # Run from a fresh PowerShell. Only build/windows and dist are used for output.
-param([string]$Compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")
+param(
+    [string]$Compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+    [string]$PythonExe = ""
+)
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 Set-Location -LiteralPath $root
-$py = (Resolve-Path ".venv\Scripts\python.exe").Path
+$py = if ($PythonExe) { (Resolve-Path $PythonExe).Path } else { (Resolve-Path ".venv\Scripts\python.exe").Path }
+$pyScripts = Split-Path -Parent $py
 $build = Join-Path $root "build\windows"
 $tools = Join-Path $build "tools"
 $stage = Join-Path $build "app"
@@ -41,7 +45,7 @@ try {
         throw "Review the changed Inno Setup language file before updating its checksum."
     }
     # Keep DLLs from unrelated Python/Conda/Qt installations out of dependency discovery.
-    $env:Path = "$root\.venv\Scripts;$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+    $env:Path = "$pyScripts;$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
     $node = (Resolve-Path ".venv\Lib\site-packages\playwright\driver\node.exe").Path
     $env:NODE_OPTIONS = $env:NODE_PATH = $env:ESBUILD_BINARY_PATH = $null
     $service = Join-Path $build "wechat-cli"
@@ -77,9 +81,18 @@ try {
     $payload = Join-Path $stage "BeiyangWorkbench"
     & $py -B packaging/windows/verify_payload.py $payload
     if ($LASTEXITCODE) { throw "Payload privacy, license or native module check failed" }
-    & $Compiler /Qp packaging/windows/installer.iss
+    $Version = & $py -B -c "import bridge; print(bridge.__version__)"
+    if ($LASTEXITCODE -or $Version -notmatch '^(\d+\.\d+\.\d+)(?:\.(\d+))?(?:[-+][A-Za-z0-9.-]+)?$') {
+        throw "Invalid bridge version"
+    }
+    $VersionInfoVersion = "$($Matches[1]).$([int]$Matches[2])"
+    & $Compiler /Qp "/DVersion=$Version" "/DVersionInfoVersion=$VersionInfoVersion" packaging/windows/installer.iss
     if ($LASTEXITCODE) { throw "Setup compilation failed" }
-    Get-FileHash -LiteralPath "dist\BeiyangWorkbench-4.0.2-win-x64-Setup.exe" -Algorithm SHA256
+    $filename = "BeiyangWorkbench-$Version-win-x64-Setup.exe"
+    $setup = Join-Path $root "dist\$filename"
+    $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+    Set-Content -LiteralPath "$setup.sha256" -Value "$hash  $filename" -Encoding Ascii
+    Get-FileHash -LiteralPath $setup -Algorithm SHA256
 
 } finally {
     # Remove only the unique profile created above, even if freezing or compilation failed.

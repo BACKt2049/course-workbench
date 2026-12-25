@@ -412,3 +412,61 @@ def parse_hotkey_string(hotkey: str) -> tuple[int, int] | None:
         return None
     # MOD_NOREPEAT = 0x4000
     return mods | 0x4000, vk
+
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+VALUE_NAME = "BeiyangWorkbench"
+
+
+def _registry(backend):
+    if backend is not None:
+        return backend
+    if sys.platform != "win32" or os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+        return None
+    return winreg
+
+
+def _default_command():
+    exe = Path(sys.executable)
+    if getattr(sys, "frozen", False):
+        return f'"{exe}"'
+    root = Path(__file__).resolve().parents[1]
+    gui, launcher = exe.with_name("pythonw.exe"), root / "launch_desktop.pyw"
+    if gui.is_file() and launcher.is_file():
+        return f'"{gui}" "{launcher}"'
+    return f'"{exe}" "{root / "run.py"}" --desktop'
+
+
+def get_autostart_status(*, reg_backend=None) -> dict:
+    reg = _registry(reg_backend)
+    if reg is None:
+        return dict(supported=False, enabled=False)
+    try:
+        with reg.OpenKey(reg.HKEY_CURRENT_USER, RUN_KEY, 0, reg.KEY_READ) as key:
+            value, kind = reg.QueryValueEx(key, VALUE_NAME)
+        enabled = kind == reg.REG_SZ and bool(value)
+    except FileNotFoundError:
+        enabled = False
+    except OSError:
+        return dict(supported=False, enabled=False, error="无法读取当前用户的自启设置")
+    return dict(supported=True, enabled=enabled)
+
+
+def set_autostart(enabled: bool, *, command: str | None = None, reg_backend=None) -> dict:
+    if type(enabled) is not bool:
+        raise ValueError("请选择是否开机自动启动")
+    reg = _registry(reg_backend)
+    if reg is None:
+        return dict(ok=False, supported=False, enabled=False, error="此环境不支持开机自动启动")
+    try:
+        if enabled:
+            with reg.CreateKeyEx(reg.HKEY_CURRENT_USER, RUN_KEY, 0, reg.KEY_SET_VALUE) as key:
+                reg.SetValueEx(key, VALUE_NAME, 0, reg.REG_SZ, command or _default_command())
+        else:
+            with reg.OpenKey(reg.HKEY_CURRENT_USER, RUN_KEY, 0, reg.KEY_SET_VALUE) as key:
+                reg.DeleteValue(key, VALUE_NAME)
+    except OSError as exc:
+        if enabled or not isinstance(exc, FileNotFoundError):
+            return dict(get_autostart_status(reg_backend=reg), ok=False, error="无法保存当前用户的自启设置")
+    status = get_autostart_status(reg_backend=reg)
+    return dict(status, ok=status["supported"] and status["enabled"] == enabled)

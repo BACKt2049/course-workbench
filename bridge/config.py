@@ -8,29 +8,11 @@ import secrets
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any
-
-
-def _is_dir_writable(path: Path) -> bool:
-    try:
-        probe = path / ".write_probe"
-        probe.write_text("ok", encoding="utf-8")
-        probe.unlink(missing_ok=True)
-        return True
-    except OSError:
-        return False
+from .storage_paths import relocated_wecom_path, resolve_storage_roots
 
 
 def _resolve_data_dir() -> Path:
-    env_dir = os.environ.get("WECHAT_BRIDGE_DATA_DIR", "").strip()
-    if env_dir:
-        return Path(env_dir).expanduser()
-    home_dir = Path.home() / ".wechat-agent-bridge"
-    parts = Path(__file__).resolve().parts
-    if len(parts) >= 3 and parts[1].lower() == "users":
-        owner_dir = Path(parts[0]) / parts[1] / parts[2] / ".wechat-agent-bridge"
-        if owner_dir != home_dir and (owner_dir / "inbox.db").is_file() and _is_dir_writable(owner_dir):
-            return owner_dir
-    return home_dir
+    return resolve_storage_roots()["bridge"]
 
 
 DATA_DIR = _resolve_data_dir()
@@ -194,7 +176,8 @@ class BridgeConfig:
         self.data.setdefault("wecom_source_mode", "auto")  # auto | callback | local_db | uia | drop
         self.data.setdefault("wecom_callback_host", "127.0.0.1")
         self.data.setdefault("wecom_callback_port", 18796)
-        self.data.setdefault("wecom_drop_dir", str(Path.home() / ".wechat_agent_bridge" / "wecom_drop"))
+        drop = self.data.setdefault("wecom_drop_dir", str(resolve_storage_roots()["wecom"] / "wecom_drop"))
+        self.data["wecom_drop_dir"] = relocated_wecom_path(drop, "wecom_drop")
         self.data.setdefault("wecom_uia_enabled", False)
         self.data.setdefault("wecom_clipboard_watch", False)
         self.data.setdefault("default_target_id", "antigravity_gui")
