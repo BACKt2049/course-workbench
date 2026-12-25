@@ -25,7 +25,8 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from .http_client import NoRedirect, local_opener
+from urllib.parse import urlsplit
+from .http_client import NoRedirect, is_direct_host, local_opener, opener_for_url
 from . import wechat_db_client
 from collections.abc import Iterable
 from datetime import datetime
@@ -383,6 +384,17 @@ def _no_proxy_opener() -> urllib.request.OpenerDirector:
     return local_opener(NoModelRedirect())
 
 
+def _ollama_opener(url: str) -> urllib.request.OpenerDirector:
+    try:
+        host = (urlsplit(str(url or "")).hostname or "").strip().lower()
+    except ValueError:
+        host = ""
+    if is_direct_host(host):
+        return _no_proxy_opener()
+    from .llm_client import NoModelRedirect
+    return opener_for_url(url, NoModelRedirect())
+
+
 def is_ad_or_ignored_conversation(conv: dict[str, Any]) -> bool:
     talker = str(conv.get("talker") or "").strip().lower()
     name = str(conv.get("name") or "").strip()
@@ -496,14 +508,21 @@ def ensure_ollama_running(
     ollama_models_dir: str = "",
     runtime_dir: str = "",
 ) -> bool:
-    opener = _no_proxy_opener()
     tags_url = f"{ollama_url.rstrip('/')}/api/tags"
+    opener = _ollama_opener(tags_url)
     try:
         with opener.open(tags_url, timeout=3) as resp:
             if resp.status == 200:
                 return True
     except Exception:
         pass
+
+    try:
+        host = (urlsplit(str(ollama_url or "")).hostname or "").strip().lower()
+    except ValueError:
+        host = ""
+    if host not in ("", "127.0.0.1", "localhost", "::1"):
+        return False
 
     ollama_bin = shutil.which("ollama")
     if not ollama_bin:
@@ -580,8 +599,9 @@ def _completion_prompt(related_tasks, conv_digest, *, timestamp=True, ollama=Fal
 def _ollama_json(model, ollama_url, keep_alive, timeout_sec, system, user_msg, schema, temperature, tokens, context):
     payload = ollama_payload(model, system, user_msg, keep_alive=keep_alive, schema=schema,
                              temperature=temperature, tokens=tokens, context=context)
+    chat_url = f"{ollama_url.rstrip('/')}/api/chat"
     return complete_object(
-        lambda body: post_json(_no_proxy_opener().open, f"{ollama_url.rstrip('/')}/api/chat", body, timeout_sec),
+        lambda body: post_json(_ollama_opener(chat_url).open, chat_url, body, timeout_sec),
         payload, ollama=True,
     )
 

@@ -498,7 +498,7 @@ const personal = (() => {
           '<p class="muted" id="modelResult" role="status"></p>'+
           (backend==="ollama"?"":'<label>API Key '+(keep?"（留空保留原密钥）":kind==="local"?"（可选）":"")+
             '<input id="f-secret" type="password" autocomplete="off"></label>');
-        $("f-url").placeholder="留空沿用当前地址";
+        $("f-url").placeholder=active?"留空沿用当前地址":"填写服务商提供的 HTTP/HTTPS 接口地址";
         $("f-url").oninput=()=>{
           keep=false;
           if($("f-secret")){
@@ -514,7 +514,7 @@ const personal = (() => {
           const url=value("url")||t.base_url;
           if(!url&&!(active&&!state.template_id)){modelFailed("请先填写接口地址，再点击「获取模型」。");return;}
           const keyText=secret?value("secret"):"";
-          if(backend!=="ollama"&&!keyText&&!keep){modelFailed("请先填写 API Key；若已有保存的密钥，请留空保留后再获取模型。");return;}
+          if(["deepseek","openai_compatible"].includes(backend)&&!keyText&&!keep){modelFailed("请先填写 API Key；若已有保存的密钥，请留空保留后再获取模型。");return;}
           const marker=generation;
           const button=$("fetchModels");
           if(button)button.disabled=true;

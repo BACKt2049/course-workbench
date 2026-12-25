@@ -32,24 +32,22 @@ def validate_profile(code, url, model):
     try:
         parts = urlsplit(url)
         host = parts.hostname
-        _ = parts.port
+        port = parts.port
     except ValueError:
+        return "接口地址格式有误，请检查域名和端口。"
+    if port == 0:
         return "接口地址格式有误，请检查域名和端口。"
     if (
         not host
         or parts.scheme not in ("http", "https")
         or parts.username is not None
+        or parts.password is not None
         or parts.query
         or parts.fragment
         or any(c.isspace() for c in url)
         or "\\" in url
     ):
         return "请输入完整的接口地址，密钥只填在 API Key 一栏。"
-    local = host in {"localhost", "127.0.0.1", "::1"}
-    if not local and parts.scheme != "https":
-        return "远程接口请使用 HTTPS。"
-    if code in ("ollama", "local_openai") and not local:
-        return "本机引擎仅连接回环地址。远程服务请选择兼容网关。"
     if code == "zhipu" and host != "open.bigmodel.cn":
         return "智谱预设只连接 open.bigmodel.cn，其他域名请选择兼容网关。"
     if code == "deepseek":

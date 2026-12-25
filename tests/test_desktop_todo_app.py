@@ -106,6 +106,29 @@ class DesktopTodoAppTests(unittest.TestCase):
             finally:
                 win.close()
 
+    def test_desktop_gateway_http_base_url_allowed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch("bridge.desktop_todo_app._check_local_http", return_value=False):
+            store = InboxStore(db_path=Path(tmp) / "inbox.db")
+            cfg = Path(tmp) / "worker.json"
+            win = DesktopMainWindow(store, worker_config_path=cfg)
+            try:
+                win._load_worker_cfg(force=True)
+                win._select_backend("gateway")
+                self.assertIn("HTTP/HTTPS", win._cfg_base_url.placeholderText())
+                win._cfg_base_url.setText("http://192.168.1.50:8000/v1")
+                win._cfg_api_key.setText("fixture-http-gateway")
+                self.assertEqual(win._describe_profile(), "")
+                self.assertIn("http://192.168.1.50:8000/v1/chat/completions", win._cfg_target.text())
+                win._provider_models["gateway"] = ["http-model"]
+                win._populate_model_picker(["http-model"], "http-model")
+                win._provider_drafts.setdefault("gateway", {})["model"] = "http-model"
+                win._save_worker_cfg()
+                saved = json.loads(cfg.read_text(encoding="utf-8"))
+                self.assertEqual(saved["api_base_url"], "http://192.168.1.50:8000/v1")
+                self.assertEqual(saved["api_model"], "http-model")
+            finally:
+                win.close()
+
     def test_controller_modes_and_live_task_sync(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = InboxStore(db_path=Path(tmp) / "inbox.db")

@@ -2,11 +2,35 @@
 
 import errno
 from http.client import HTTPException
+import ipaddress
 import json
 import socket
 from urllib import parse, request
 
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
+_DIRECT_NETWORKS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
+
+def is_direct_host(host):
+    name = str(host or "").strip().lower().rstrip(".")
+    if not name:
+        return False
+    if name in _LOCAL_HOSTS or name.endswith((".localhost", ".local")):
+        return True
+    try:
+        addr = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return any(addr in net for net in _DIRECT_NETWORKS)
 
 
 class NoRedirect(request.HTTPRedirectHandler):
@@ -33,7 +57,7 @@ def opener_for_url(url, *handlers):
         host = (parse.urlparse(str(url or "")).hostname or "").strip().lower()
     except ValueError:
         host = ""
-    return local_opener(*handlers) if host in _LOCAL_HOSTS else request.build_opener(*handlers)
+    return local_opener(*handlers) if is_direct_host(host) else request.build_opener(*handlers)
 
 
 def port_in_use(port, host="127.0.0.1"):

@@ -432,3 +432,76 @@ class PhaseOne(unittest.TestCase):
         self.post("setup/engine", backend="deepseek", base_url="https://api.deepseek.com/v1",
                   model="deepseek-chat", keep_existing_key=True)
         self.assertEqual(llm_client.resolve_llm_settings(worker.read_worker_config())["api_key"], legacy_key)
+
+    def test_http_base_url_profiles_and_engine_setup_roundtrip(self):
+        # 1) Remote and LAN http:// endpoints must be accepted for custom gateways, local_openai, and ollama.
+        allowed = [
+            ("openai_compatible", "http://192.168.1.50:8000/v1", "qwen2.5-72b"),
+            ("openai_compatible", "http://llm-gateway.example.invalid:8080", "gpt-4o-mini"),
+            ("gateway", "http://10.0.0.8:3000/v1", "deepseek-v3"),
+            ("gateway", "HTTP://proxy.example.invalid:9000/openai/v1", "glm-4.5"),
+            ("local_openai", "http://192.168.1.100:1234/v1", "qwen2.5-7b-instruct"),
+            ("local_openai", "http://vllm.example.invalid:8000", "qwen3-8b"),
+            ("ollama", "http://192.168.1.100:11434", "qwen2.5:7b"),
+            ("ollama", "http://ollama.example.invalid:11434", "qwen2.5:14b"),
+        ]
+        for code, url, model in allowed:
+            with self.subTest(code=code, url=url):
+                self.assertEqual(model_profiles.validate_profile(code, url, model), "")
+
+        # 2) Unsafe schemes, embedded credentials, query/fragment/whitespace/backslash, and wrong API paths stay blocked.
+        rejected = [
+            ("openai_compatible", "ftp://192.168.1.50:21/v1", "m"),
+            ("openai_compatible", "file:///etc/passwd", "m"),
+            ("gateway", "javascript:alert(1)", "m"),
+            ("openai_compatible", "http://user:pass@192.168.1.50:8000/v1", "m"),
+            ("gateway", "http://user@llm.example.invalid/v1", "m"),
+            ("ollama", "http://192.168.1.50:11434?key=1", "qwen2.5:7b"),
+            ("local_openai", "http://192.168.1.50:1234/v1#frag", "m"),
+            ("openai_compatible", "http://192.168.1.50:8000/v1 bad", "m"),
+            ("openai_compatible", "http://192.168.1.50:8000\\v1", "m"),
+            ("openai_compatible", "http://192.168.1.50:8000/v1/responses", "m"),
+            ("openai_compatible", "http://192.168.1.50:8000/v1/messages", "m"),
+            ("openai_compatible", "http://192.168.1.50:0/v1", "m"),
+            ("openai_compatible", "http://192.168.1.50:99999/v1", "m"),
+        ]
+        for code, url, model in rejected:
+            with self.subTest(rejected=code, url=url):
+                self.assertTrue(model_profiles.validate_profile(code, url, model))
+
+        # 3) engine_setup saves, lists models, tests, and reloads remote & LAN http:// configs.
+        secret = "synthetic-http-" + uuid4().hex
+        remote_http = "http://llm-relay.example.invalid:8080/v1"
+        with patch.object(
+            llm_client, "list_available_models",
+            return_value={"ok": True, "models": ["custom-http-model"], "error": ""},
+        ) as listed:
+            res = self.post("setup/models", backend="openai_compatible", base_url=remote_http, api_key=secret)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["models"], ["custom-http-model"])
+        self.assertEqual(listed.call_args.args[0]["base_url"], remote_http)
+
+        saved_pub = self.post(
+            "setup/engine", backend="openai_compatible", base_url=remote_http,
+            model="custom-http-model", api_key=secret,
+        )
+        self.assertEqual(saved_pub["backend"], "openai_compatible")
+        self.assertEqual(saved_pub["model"], "custom-http-model")
+        self.assertTrue(saved_pub["has_api_key"])
+        resolved = llm_client.resolve_llm_settings(worker.read_worker_config())
+        self.assertEqual(resolved["base_url"], remote_http)
+        self.assertEqual(resolved["api_key"], secret)
+
+        # LAN local_openai without API key
+        lan_openai = "http://192.168.1.88:1234/v1"
+        saved_lan = self.post("setup/engine", backend="local_openai", base_url=lan_openai, model="qwen3-8b")
+        self.assertEqual(saved_lan["backend"], "local_openai")
+        self.assertEqual(llm_client.resolve_llm_settings(worker.read_worker_config())["base_url"], lan_openai)
+
+        # LAN Ollama over http://
+        lan_ollama = "http://192.168.1.88:11434"
+        with patch.object(llm_client, "test_llm_connection", return_value={"ok": True, "engine_state": "ready"}):
+            saved_ollama = self.post("setup/engine", backend="ollama", base_url=lan_ollama, model="qwen2.5:7b")
+        self.assertEqual(saved_ollama["backend"], "ollama")
+        self.assertEqual(saved_ollama["engine_state"], "ready")
+        self.assertEqual(llm_client.resolve_llm_settings(worker.read_worker_config())["base_url"], lan_ollama)

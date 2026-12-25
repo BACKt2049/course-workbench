@@ -140,9 +140,100 @@ class LlmClientTests(unittest.TestCase):
         local_v6 = llm_client._opener_for_url("http://[::1]:1234/v1/models")
         self.assertFalse(any(isinstance(h, urllib.request.ProxyHandler) for h in local_v6.handlers))
 
+        lan_v4 = llm_client._opener_for_url("http://192.168.1.50:8000/v1/models")
+        self.assertFalse(any(isinstance(h, urllib.request.ProxyHandler) for h in lan_v4.handlers))
+
+        lan_10 = llm_client._opener_for_url("http://10.0.0.12:11434/api/tags")
+        self.assertFalse(any(isinstance(h, urllib.request.ProxyHandler) for h in lan_10.handlers))
+
+        remote_http = llm_client._opener_for_url("http://llm-relay.example.invalid:8080/v1/chat/completions")
+        self.assertTrue(any(isinstance(h, urllib.request.ProxyHandler) for h in remote_http.handlers))
+
         cloud_opener = llm_client._opener_for_url("https://api.deepseek.com/chat/completions")
         self.assertIsInstance(cloud_opener, urllib.request.OpenerDirector)
         self.assertTrue(any(isinstance(h, urllib.request.ProxyHandler) for h in cloud_opener.handlers))
+
+    def test_http_non_loopback_normalization_and_real_http_server(self) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+
+        cases = [
+            (
+                "http://192.168.1.50:8000",
+                "http://192.168.1.50:8000/v1/chat/completions",
+                "http://192.168.1.50:8000/v1/models",
+            ),
+            (
+                "http://192.168.1.50:8000/v1",
+                "http://192.168.1.50:8000/v1/chat/completions",
+                "http://192.168.1.50:8000/v1/models",
+            ),
+            (
+                "http://llm.example.invalid:9000/openai/v1/",
+                "http://llm.example.invalid:9000/openai/v1/chat/completions",
+                "http://llm.example.invalid:9000/openai/v1/models",
+            ),
+            (
+                "http://10.0.0.8:3000/v1/chat/completions",
+                "http://10.0.0.8:3000/v1/chat/completions",
+                "http://10.0.0.8:3000/v1/models",
+            ),
+        ]
+        for raw, expected_chat, expected_models in cases:
+            self.assertEqual(llm_client.normalize_openai_chat_url(raw), expected_chat)
+            self.assertEqual(llm_client.normalize_openai_models_url(raw), expected_models)
+
+        seen_paths: list[str] = []
+
+        class _MockHTTPHandler(BaseHTTPRequestHandler):
+            def log_message(self, _fmt: str, *_args: object) -> None:
+                return
+
+            def _reply(self, payload: dict) -> None:
+                raw_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw_bytes)))
+                self.end_headers()
+                self.wfile.write(raw_bytes)
+
+            def do_GET(self) -> None:
+                seen_paths.append(f"GET {self.path}")
+                self._reply({"data": [{"id": "http-custom-model"}]})
+
+            def do_POST(self) -> None:
+                seen_paths.append(f"POST {self.path}")
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    self.rfile.read(length)
+                self._reply({
+                    "id": "chatcmpl-http",
+                    "choices": [{"message": {"role": "assistant", "content": '{"tasks":[{"title":"HTTP测试待办"}]}'}}],
+                })
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _MockHTTPHandler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        thread.start()
+        try:
+            # Test without trailing /v1 to ensure /v1/models and /v1/chat/completions are called cleanly.
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            cfg = {
+                "backend": "openai_compatible",
+                "api_base_url": base,
+                "api_model": "http-custom-model",
+                "api_key": "synthetic-http-key",
+            }
+            listed = llm_client.list_available_models(cfg, timeout_sec=5.0)
+            self.assertEqual(listed, {"ok": True, "models": ["http-custom-model"], "error": ""})
+            tested = llm_client.test_llm_connection(cfg, timeout_sec=5.0)
+            self.assertTrue(tested["ok"], tested)
+            completed = llm_client.chat_json_completion(cfg, "sys", "usr")
+            self.assertEqual(completed, {"tasks": [{"title": "HTTP测试待办"}]})
+            self.assertIn("GET /v1/models", seen_paths)
+            self.assertIn("POST /v1/chat/completions", seen_paths)
+        finally:
+            server.shutdown()
+            server.server_close()
 
     def test_strip_thinking_blocks_and_json_extraction(self) -> None:
         raw = (

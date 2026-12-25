@@ -2906,7 +2906,7 @@ class DesktopMainWindow(DesktopWindowBase, _TaskActions):
                 self._apply_privacy_banner_style("swarm")
                 self._populate_model_picker([])
             else:
-                self._cfg_base_url.setPlaceholderText(str(preset["default_url"]) or "填写服务商提供的 HTTPS 接口地址")
+                self._cfg_base_url.setPlaceholderText(str(preset["default_url"]) or "填写服务商提供的 HTTP/HTTPS 接口地址")
                 self._cfg_model.setPlaceholderText("请点击「获取模型」")
                 key_ph = {
                     "ollama": "本地 Ollama 无需填写 API Key",
