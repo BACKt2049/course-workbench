@@ -13,11 +13,7 @@
   <img src="https://img.shields.io/badge/Mode-Hybrid%20%7C%20WeChat%20%7C%20QQ%20%7C%20WeCom-2563eb?style=flat-square" alt="3-in-1 Hybrid WeChat QQ WeCom" />
   <img src="https://img.shields.io/badge/UI-PySide6%20%C2%B7%207%20Skins-8b5cf6?style=flat-square" alt="PySide6 7 Skins" />
   <img src="https://img.shields.io/badge/Updater-GitHub%20One--Click-f59e0b?style=flat-square" alt="GitHub Auto Updater" />
-</p>
 
-[📖 **保姆级手动部署指引**](docs/MANUAL_SETUP_GUIDE.md) · [🤖 **换台电脑 AI 一键部署提示词**](docs/AGENT_DEPLOY_PROMPTS.md) · [🐧 **QQ 交流群**](#-qq-交流群) · [🎬 **在线高清宣传视频**](https://shisisishi.github.io/wechat-agent-bridge/) · [✨ v4.0 发布亮点](#v4-highlights) · [🔄 一键安全更新](#-内置-github-一键检测与安全更新) · [🛠️ 自由 DIY](#-模块化自由-diy) · [English](README.en.md)
-
-</div>
 
 > **v4.0.1 正式发布！** [下载 Windows 安装包](https://github.com/BACKt2049/course-workbench/releases/download/v4.0.1/BeiyangWorkbench-4.0.1-win-x64-Setup.exe) · [查看发布说明](https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.1) · 升级前会自动备份任务数据库；首次使用按「配置向导」选择微信读取方式和会话范围即可。下方保留 v3.1 历史功能说明。
 >
@@ -53,22 +49,7 @@
 6. 启动桌面工作台与置顶小浮窗（如 python run.py --app hybrid --mode both），并告诉我下次双击哪个 .bat 启动及如何一键检查更新。
 ```
 
----
 
-## 🐧 QQ 交流群
-
-<div align="center">
-
-**QQ 交流群（Wechat-agent-bridge）**
-欢迎进群交流安装配置、反馈 Bug、分享 DIY 皮肤或一起提需求！
-
-<img src="docs/assets/qq_group_qr.jpg" width="230" alt="QQ 交流群 Wechat-agent-bridge" />
-
-</div>
-
-https://github.com/user-attachments/assets/7730e0b4-52b3-4a2e-9af7-6ffc2c8d52cc
-
----
 
 <a id="v4-highlights"></a>
 ## 🆕 v4.0.1 发布亮点
@@ -324,14 +305,3 @@ python3 run.py --app hybrid --mode both
 
 ---
 
-## 💬 交流与支持
-
-如果这个开源小工具帮你少漏了几件重要事情，欢迎加入上方 **QQ 交流群**，也可以扫码加微信交流 DIY 想法，或者请作者喝杯咖啡支持持续迭代：
-
-<div align="center">
-
-| 微信交流 | 赞赏支持 |
-| :---: | :---: |
-| <img src="docs/assets/wechat_qr.png" alt="微信交流二维码" width="220" /> | <img src="docs/assets/sponsor_qr.jpg" alt="微信赞赏二维码" width="220" /> |
-
-</div>
