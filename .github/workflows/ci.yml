@@ -37,7 +37,8 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt ruff
+          # Keep the release gate reproducible when Ruff changes its default rules.
+          python -m pip install -r requirements.txt "ruff==0.14.3"
 
       - name: Install wechat-cli dependencies
         working-directory: third_party/wechat-cli
