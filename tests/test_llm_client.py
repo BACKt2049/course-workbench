@@ -133,6 +133,9 @@ class LlmClientTests(unittest.TestCase):
             self.assertEqual(local_cfg["api_key"], "")
             self.assertFalse(local_cfg["requires_api_key"])
 
+    @patch("urllib.request.getproxies", new=lambda: {
+        "http": "http://proxy.example.invalid:8080", "https": "http://proxy.example.invalid:8080"
+    })
     def test_opener_bypasses_proxy_for_localhost(self) -> None:
         local_opener = llm_client._opener_for_url("http://127.0.0.1:11434/api/tags")
         self.assertFalse(any(isinstance(h, urllib.request.ProxyHandler) for h in local_opener.handlers))
@@ -152,6 +155,13 @@ class LlmClientTests(unittest.TestCase):
         cloud_opener = llm_client._opener_for_url("https://api.deepseek.com/chat/completions")
         self.assertIsInstance(cloud_opener, urllib.request.OpenerDirector)
         self.assertTrue(any(isinstance(h, urllib.request.ProxyHandler) for h in cloud_opener.handlers))
+
+    def test_remote_opener_without_system_proxy(self) -> None:
+        # urllib only registers a proxy handler if the system supplies a proxy.
+        with patch("urllib.request.getproxies", return_value={}) as discovery:
+            opener = llm_client._opener_for_url("https://llm-relay.example.invalid/v1/models")
+        discovery.assert_called_once()
+        self.assertFalse(any(isinstance(h, urllib.request.ProxyHandler) for h in opener.handlers))
 
     def test_http_non_loopback_normalization_and_real_http_server(self) -> None:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
