@@ -6,7 +6,7 @@
 100% open-source, local-first Windows **WeChat + QQ + WeCom 3-in-1** to-do desktop studio & AI bridge
 
 <p>
-  <a href="https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.1"><img src="https://img.shields.io/badge/release-v4.0.1-10b981?style=flat-square" alt="Release v4.0.1" /></a>
+  <a href="https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.5"><img src="https://img.shields.io/badge/release-v4.0.5-10b981?style=flat-square" alt="Release v4.0.5" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-38bdf8?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/OS-Windows%2010%2F11%20%7C%20macOS%20(Apple%20Silicon)-0078d4?style=flat-square" alt="Windows 10/11 & macOS Apple Silicon" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square" alt="Python 3.10+" />
@@ -19,7 +19,7 @@
 
 </div>
 
-> **v4.0.1 is released!** [Download the Windows installer](https://github.com/BACKt2049/course-workbench/releases/download/v4.0.1/BeiyangWorkbench-4.0.1-win-x64-Setup.exe) · [Release notes](https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.1) · Upgrades back up the task database automatically; first-time users can choose the WeChat reader and conversation scope in the setup guide. The v3.1 sections below are retained as historical feature notes.
+> **v4.0.5 is released!** [Download the Windows installer](https://github.com/BACKt2049/course-workbench/releases/download/v4.0.5/BeiyangWorkbench-4.0.5-win-x64-Setup.exe) · [Release notes](https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.5) · Automatic WeChat patrols and manual rescans both prioritize the last 3 hours. Run the installer in the existing installation folder to upgrade.
 >
 > Choose conversations per account under **来源与规则**. The initial selection is empty. History requires an explicit date range. [Preview the dashboard](docs/assets/beiyang4_today.png) and [review a handoff](docs/assets/beiyang4_handoff.png). Chat adapters are read-only. Review and send the prefilled Codex prompt yourself. Accepting a file and delivering it are separate steps.
 

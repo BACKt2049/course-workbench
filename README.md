@@ -6,7 +6,7 @@
 100% 本地开源的 Windows **微信 + QQ + 企业微信三端融合**实时待办工作台与 AI 桥接工具
 
 <p>
-  <a href="https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.1"><img src="https://img.shields.io/badge/release-v4.0.1-10b981?style=flat-square" alt="Release v4.0.1" /></a>
+  <a href="https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.5"><img src="https://img.shields.io/badge/release-v4.0.5-10b981?style=flat-square" alt="Release v4.0.5" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-38bdf8?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/OS-Windows%2010%2F11%20%7C%20macOS%20(Apple%20Silicon)-0078d4?style=flat-square" alt="Windows 10/11 & macOS Apple Silicon" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square" alt="Python 3.10+" />
@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/Updater-GitHub%20One--Click-f59e0b?style=flat-square" alt="GitHub Auto Updater" />
 
 
-> **v4.0.1 正式发布！** [下载 Windows 安装包](https://github.com/BACKt2049/course-workbench/releases/download/v4.0.1/BeiyangWorkbench-4.0.1-win-x64-Setup.exe) · [查看发布说明](https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.1) · 升级前会自动备份任务数据库；首次使用按「配置向导」选择微信读取方式和会话范围即可。下方保留 v3.1 历史功能说明。
+> **v4.0.5 正式发布！** [下载 Windows 安装包](https://github.com/BACKt2049/course-workbench/releases/download/v4.0.5/BeiyangWorkbench-4.0.5-win-x64-Setup.exe) · [查看发布说明](https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.5) · 微信自动巡检与手动重扫都优先处理最近 3 小时的消息。升级时请沿用原安装目录和数据目录。
 >
 > 首次使用请进入「来源与规则」，按账号选择需要整理的会话。空名单不采集，历史回看需指定日期。查看[北洋蓝首页](docs/assets/beiyang4_today.png)和[交接材料预览](docs/assets/beiyang4_handoff.png)。工作台只读聊天，打开 Codex 新对话后由本人核对和发送。工作成果验收与实际交付分别记录。
 
