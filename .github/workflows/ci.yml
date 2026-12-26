@@ -47,4 +47,10 @@ jobs:
 
       - name: Run isolated verification gate
         shell: powershell
+        # Windows can expose the account temp path as RUNNER~1 while Path.resolve()
+        # returns the long profile name. Use the job's canonical scratch directory.
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          TMPDIR: ${{ runner.temp }}
         run: powershell -ExecutionPolicy Bypass -File scripts\verify_gate.ps1 -PythonExe (Get-Command python).Source
