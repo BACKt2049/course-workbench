@@ -8,6 +8,9 @@ import time
 from .task_service import Conflict, digest, encode, now, uid
 from .wechat_db_client import session_display_name, _parse_iso_to_unix
 
+# The rescan button, automatic WeChat pickup and queue priority share this window.
+WECHAT_PRIORITY_HOURS = 3
+
 DEFAULTS = dict(
     collection="on",
     priority="normal",
@@ -291,31 +294,54 @@ def _retire_exhausted(db, sid):
         db.execute("""UPDATE source_events SET state='dead_letter' WHERE batch_id=? AND state IN ('queued','failed')
                    AND EXISTS (SELECT 1 FROM extraction_runs WHERE batch_id=? AND state='dead_letter')""",
                    (batch, batch))
+    return bool(batches)
 
 
-def queued(store, provider="wechat", account=None):
+def _queue_sources(db, provider, account):
     from .providers import rule, permitted
 
-    convs, rules = [], {}
+    rules = {}
+    for src in sources(db):
+        key = src["account_key"]
+        if (
+            src["provider"] != provider
+            or (account is not None and key != account)
+            or src["policy"]["collection"] != "on"
+            or not src["pending"]
+            or key == "self-import"
+        ):
+            continue
+        if key not in rules:
+            rules[key] = rule(db, provider, key)
+        settings = rules[key]
+        if (account is not None or settings["revision"]) and not permitted(settings, src):
+            continue
+        if settings["strict"] and provider in ("qq", "wecom"):
+            continue
+        if _retire_exhausted(db, src["source_id"]):
+            # The aggregate in sources() predates legacy batch retirement.
+            src["pending"] = db.execute(
+                "SELECT count(*) FROM source_events WHERE source_id=? AND state IN ('queued','failed')",
+                (src["source_id"],),
+            ).fetchone()[0]
+        if src["pending"]:
+            yield src
+
+
+def queued_counts(store, provider="wechat", account=None):
+    """Count eligible sessions and messages without materializing the patrol payload."""
+    sessions = messages = 0
     with store._connect() as db:
-        for src in sources(db):
-            key = src["account_key"]
-            if (
-                src["provider"] != provider
-                or (account is not None and key != account)
-                or src["policy"]["collection"] != "on"
-                or not src["pending"]
-                or key == "self-import"
-            ):
-                continue
-            if key not in rules:
-                rules[key] = rule(db, provider, key)
-            settings = rules[key]
-            if (account is not None or settings["revision"]) and not permitted(settings, src):
-                continue
-            if settings["strict"] and provider in ("qq", "wecom"):
-                continue
-            _retire_exhausted(db, src["source_id"])
+        for src in _queue_sources(db, provider, account):
+            sessions += 1
+            messages += src["pending"]
+    return sessions, messages
+
+
+def queued(store, provider="wechat", account=None, *, include_retry_state=False):
+    convs = []
+    with store._connect() as db:
+        for src in _queue_sources(db, provider, account):
             rows = db.execute(
                 """SELECT e.*,i.server_id,i.reply_id,i.payload FROM source_events e LEFT JOIN message_info i
                                USING(event_id) WHERE source_id=? AND state IN ('queued','failed')
@@ -336,6 +362,10 @@ def queued(store, provider="wechat", account=None):
                 )
                 for r in rows
             ]
+            if include_retry_state:
+                for msg, row in zip(msgs, rows):
+                    if row["state"] == "failed":
+                        msg["_retry_failed"] = True
             if msgs:
                 convs.append(
                     dict(

@@ -3,6 +3,7 @@
 from dataclasses import asdict
 
 from . import extraction
+from .ingestion import WECHAT_PRIORITY_HOURS
 from .llm_client import resolve_llm_settings, normalize_openai_chat_url
 from .task_service import encode, now, uid
 
@@ -149,7 +150,9 @@ def run(
     summary = (
         f"{label} 巡检 {result['sessions_checked']} 个会话，保存 {result['saved']} 条消息，"
         f"新增 {result['added_count']} 项，完成 {result['completed_count']} 项，"
-        f"待处理 {result['pending']} 条，死信 {result['dead_letter_count']} 批，"
+        f"待处理 {result['pending']} 条，近 {WECHAT_PRIORITY_HOURS} 小时待处理 {result['priority_pending']} 条，"
+        f"近 24 小时待处理 {result['recent_pending']} 条"
+        f"（其中失败 {result['recent_failed']} 条），死信 {result['dead_letter_count']} 批，"
         f"排除 {result['excluded']} 个，未覆盖 {len(result['uncovered'])} 个，失败 {errors} 个。"
     )
     if settings["backend"] == "rules" and not errors:
@@ -165,6 +168,8 @@ def run(
             reason = "微信拉取正常，部分批次 AI 提炼异常"
         codes = sorted({item["error"] for item in result["llm_errors"]})
         summary = reason + ("（" + "、".join(codes) + "）" if codes else "") + "。" + summary
+        if result.get("model_blocked"):
+            summary += "本轮已暂停模型请求，未处理的消息保留到下次巡检。"
         result["error"] = summary
     result["summary"] = summary
     result["status"] = (

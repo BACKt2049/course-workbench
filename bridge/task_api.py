@@ -604,7 +604,8 @@ class TaskAPI:
             if not providers.source_allowed(db, sid):
                 return {"reasons": ["未选择、暂停或排除采集"], "tasks": []}
             row = db.execute(
-                "SELECT * FROM source_events WHERE event_id=? AND source_id=? AND body!='' AND state!='held'",
+                """SELECT e.*, i.reply_id, i.payload FROM source_events e LEFT JOIN message_info i USING(event_id)
+                   WHERE e.event_id=? AND e.source_id=? AND e.body!='' AND e.state!='held'""",
                 (body["event_id"], sid),
             ).fetchone()
             if not row:
@@ -614,6 +615,7 @@ class TaskAPI:
             return {"reasons": ["暂停或排除采集"], "tasks": []}
         if conv["policy"]["model"] == "local":
             policy["model"] = "local"
+        info = json.loads(row["payload"] or "{}")
         conv.update(
             policy=policy,
             is_group=conv["chat_type"] == "group" or conv["talker"].endswith("@chatroom"),
@@ -622,6 +624,12 @@ class TaskAPI:
                     event_id=row["event_id"],
                     sender=row["sender"],
                     is_self=bool(row["is_self"]),
+                    explicit_self=info.get("explicit_self") is True,
+                    reply_id=row["reply_id"],
+                    appType=info.get("appType"),
+                    forwardTree=bool(info.get("forwardTree")),
+                    truncated=bool(info.get("truncated")),
+                    files=info.get("files", []),
                     t=row["sent_at"],
                     text=row["body"],
                 )

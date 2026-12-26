@@ -90,6 +90,7 @@ from .auto_todo_worker import (
     wechat_scope,
 )
 from .config import DATA_DIR, ensure_data_dirs
+from .ingestion import WECHAT_PRIORITY_HOURS
 from .hybrid_worker import (
     HYBRID_CONFIG_PATH,
     ingest_wecom_text,
@@ -3887,9 +3888,13 @@ class DesktopTodoController(DesktopControllerBase):
         self.floating_widget.data_changed.connect(self.refresh_all)
         self.main_window.data_changed.connect(self.refresh_all)
         self.floating_widget.request_patrol.connect(lambda: self.trigger_patrol(force_refresh=True))
-        self.floating_widget.request_rescan.connect(lambda: self.trigger_patrol(force_refresh=True, lookback_hours=3))
+        self.floating_widget.request_rescan.connect(
+            lambda: self.trigger_patrol(force_refresh=True, lookback_hours=WECHAT_PRIORITY_HOURS)
+        )
         self.main_window.request_patrol.connect(lambda: self.trigger_patrol(force_refresh=True))
-        self.main_window.request_rescan.connect(lambda: self.trigger_patrol(force_refresh=True, lookback_hours=3))
+        self.main_window.request_rescan.connect(
+            lambda: self.trigger_patrol(force_refresh=True, lookback_hours=WECHAT_PRIORITY_HOURS)
+        )
         self.main_window.worker_config_changed.connect(self._sync_patrol_timer_interval)
         self.main_window.theme_changed.connect(self._apply_theme)
 

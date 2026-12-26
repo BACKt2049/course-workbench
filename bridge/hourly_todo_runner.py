@@ -83,28 +83,34 @@ def pull_new_messages_for_review(
 
     report, cursors = ingestion.fetch(st, client, cfg, _load_json_dict(watermarks_path),
                                      initial_hours, max_sessions, lookback_hours)
-    sessions_out = ingestion.queued(st, account=report["account_key"])
-    if not internal_queue:
+    sessions_out, existing_tasks = [], []
+    if internal_queue:
+        # run_queue reads the durable queue itself, using the latest authorization.
+        sessions_with_new, total_new_msgs = ingestion.queued_counts(st, account=report["account_key"])
+    else:
         # The CLI payload is destined for an external reviewer.
-        sessions_out = [s for s in sessions_out if s["policy"]["model"]!="local"]
-    from .extraction import model_tasks
-    with st._connect() as db:
-        existing_tasks = []
-        for session in sessions_out:
-            for row in model_tasks(db, session["source_id"]):
-                task = {k: row[k] for k in ("id", "title", "owner", "status", "priority",
-                                           "deadline", "source_bundle_id", "source_title")}
-                task["detail"] = row["detail"][:160]
-                existing_tasks.append(task)
+        from .extraction import model_tasks
+
+        sessions_out = [
+            s for s in ingestion.queued(st, account=report["account_key"]) if s["policy"]["model"] != "local"
+        ]
+        sessions_with_new = len(sessions_out)
+        total_new_msgs = sum(len(c["messages"]) for c in sessions_out)
+        with st._connect() as db:
+            for session in sessions_out:
+                for row in model_tasks(db, session["source_id"]):
+                    task = {k: row[k] for k in ("id", "title", "owner", "status", "priority",
+                                               "deadline", "source_bundle_id", "source_title")}
+                    task["detail"] = row["detail"][:160]
+                    existing_tasks.append(task)
     ingestion.save_json(pending_path, cursors)
-    total_new_msgs = sum(len(c["messages"]) for c in sessions_out)
     return {
         "ok": True,
         "checked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "refreshed": refreshed,
         "refresh_failed": do_refresh and not refreshed,
         **report,
-        "sessions_with_new": len(sessions_out),
+        "sessions_with_new": sessions_with_new,
         "total_new_messages": total_new_msgs,
         "existing_tasks": existing_tasks[:80],
         "new_conversations": sessions_out,

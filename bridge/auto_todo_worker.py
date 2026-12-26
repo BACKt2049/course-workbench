@@ -35,6 +35,7 @@ from typing import Any
 
 from .config import DATA_DIR, ensure_data_dirs
 from .extraction import normalize_entity
+from .ingestion import WECHAT_PRIORITY_HOURS
 from .hourly_todo_runner import (
     AGENT_WATERMARKS_PATH,
     PENDING_WATERMARKS_PATH,
@@ -1007,7 +1008,9 @@ def run_single_cycle(
             extractor_fn=extractor_fn,
             completion_checker_fn=completion_checker_fn,
             force_refresh=force_refresh,
-            lookback_hours=lookback_hours,
+            # Late arrivals must get the same coverage as a manual WeChat rescan.
+            # The reader still enforces consent and retains any earlier cursor.
+            lookback_hours=max(WECHAT_PRIORITY_HOURS, lookback_hours or 0),
             draft_reply_enabled=draft_reply_enabled,
             max_seconds=max_seconds,
             max_batches=max_batches,
@@ -1091,7 +1094,7 @@ def _run_single_cycle_unlocked(
     try:
         from .category_ai import classify_pending_quiet
 
-        classified = classify_pending_quiet(store, config, limit=8)
+        classified = None if result.get("model_blocked") else classify_pending_quiet(store, config, limit=8)
         if classified:
             result["category_classification"] = classified
     except Exception as exc:

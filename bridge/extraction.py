@@ -4,6 +4,7 @@ from collections import defaultdict, deque
 from dataclasses import asdict
 from datetime import datetime
 from difflib import SequenceMatcher
+from itertools import groupby
 import unicodedata
 import json
 import re
@@ -11,10 +12,11 @@ import time
 from urllib.parse import urlsplit
 
 from . import ingestion
-from .llm_client import LLMOutputError, llm_error_code
+from .llm_client import LLMOutputError, llm_error_code, llm_http_status
 from .task_service import digest, encode, now
-from .task_time import infer_times, source_clock, intent_conflict
+from .task_time import DATE_TOKEN, infer_times, source_clock, intent_conflict, resolve
 from .task_prompt import ACK
+from .wechat_db_client import _parse_iso_to_unix
 
 HEADER = re.compile(
     r"^\s*((?:(?:\d{1,2}[.月]\d{1,2}[日号]?|今天|明天|今日|明日|本周|下周)\s*)?"
@@ -25,12 +27,21 @@ BULLET = re.compile(
     r"(?:^|(?<=\s))(?:(?:\d{1,3}|[一二三四五六七八九十]+)[.．、)）](?!\d)|(?:[-*•]\s*)?\[\s?\]|[-*•])\s*", re.M
 )
 CHECKBOX = re.compile(r"(?:^|(?<=\s))(?:[-*•]\s*)?\[\s?\]\s*", re.M)
+_PLAN_DATE = re.compile(r"\d{1,2}(?:[./]\d{1,2}|月\d{1,2}[日号]?)")
+_PLAN_LINE = re.compile(r"(\d{1,3})[.．、)）]\s*(\S.*)")
+_PLAN_CLOCK = re.compile(r"(?<!\d)(?:[01]?\d|2[0-3])[:：][0-5]\d(?!\d)")
+_PLAN_ACTION = re.compile(
+    rf"^(?:今天|明天|今日|明日|今晚|明晚)?(?:上午|下午|晚上)?(?:{_PLAN_CLOCK.pattern}前?)?\s*"
+    r"(?:完成(?!率|度)|提交|上交|准备|整理|复习|预习|背诵|撰写|修改|打印|核对|安排|联系|参加|报名|"
+    r"学习|阅读|查阅|推进|启动|运行|调试|挂上|练习|编写|上传|填写|"
+    r"[交写做看跑](?=\w*(?:作业|实验|论文|报告|代码|课件|测试))).+"
+)
 REJECT = re.compile(
     r"^(?:\[?转发|聊天记录|愿望|希望(?!你|您|大家|各位|同学们)|(?:今日|今天|本周)?(?:已完成|复盘|回顾|总结)|想做|帮.+转发)"
 )
 SIGNAL = re.compile(r"取消|不用了|暂缓|推迟|延后|算了|先停")
 SUPPLEMENT = re.compile(r"补充|追加|另需|改为|改到|延期|延到|延至|更正|新增要求|更新模板")
-VERSION = "task-7"
+VERSION = "task-8"
 MAX_BATCH_ATTEMPTS = 5
 MAX_LLM_TASKS_PER_CONVERSATION = 3
 MAX_LLM_TASKS_PER_BATCH = MAX_LLM_TASKS_PER_CONVERSATION
@@ -248,6 +259,49 @@ def explicit_checklist(text):
     return "", []
 
 
+def _dated_plan(message, policy):
+    """Accept only coherent, sequential actions for the source day or the following day."""
+    lines = [line.strip() for line in message["text"].splitlines() if line.strip()]
+    if len(lines) < 3:
+        return "", []
+    header = unicodedata.normalize("NFKC", lines[0]).removesuffix(":")
+    if not _PLAN_DATE.fullmatch(header):
+        return "", []
+    try:
+        stamp = source_clock(message.get("t"), policy["timezone"])
+        sent = datetime.fromisoformat(stamp).date()
+        planned = datetime.fromisoformat(resolve(header, stamp)).date()
+    except (TypeError, ValueError, OverflowError):
+        return "", []
+    if (planned - sent).days not in (0, 1):
+        return "", []
+    parts = []
+    for number, line in enumerate(lines[1:], 1):
+        match = _PLAN_LINE.fullmatch(line)
+        if not match or int(match[1]) != number:
+            return "", []
+        part = match[2]
+        if (_RULE_CLAUSE_SKIP.search(part) or _RULE_CANCELLED.search(part)
+                or re.search(r"^(?:已|\[[xX]\])|✅|已完成|已提交|完成了|提交了|(?:完毕|了)[。！!]?$", part)):
+            continue
+        if (not _PLAN_ACTION.match(part) or _RULE_QUESTION.search(part)
+                or _RULE_HARD_REJECT.search(part) or _is_low_signal_title(part)):
+            return "", []
+        parts.append(part)
+    return header, parts
+
+
+def is_local_self_checklist(conv, msg):
+    """Use the same decision as extraction before isolating a fresh message from model failures."""
+    if not msg.get("is_self"):
+        return False
+    text = msg["text"]
+    dated = text.lstrip()[:1].isdecimal() and "\n" in text
+    if not dated and not HEADER.match(text) and not CHECKBOX.search(text):
+        return False
+    return bool(classify(dict(conv, messages=[msg]))[0])
+
+
 def _message_datetime(msg):
     raw = msg.get("t") or msg.get("time") or ""
     if not raw:
@@ -379,6 +433,15 @@ def classify(conv):
             reasons.append("噪音或广告")
             continue
         header, parts = checklist(text)
+        date_list = False
+        if (not parts and conv.get("provider") == "wechat" and policy["priority"] == "focus"
+                and policy["mode"] != "quiet" and "\n" in text):
+            header, parts = _dated_plan(m, policy)
+            date_list = bool(header)
+            if header and (not parts or m.get("forwardTree") or m.get("truncated") or m.get("reply_id")
+                           or m.get("appType") in (19, 57) or (own and m.get("explicit_self") is not True)):
+                reasons.append("非明确本人、转发引用、截断或无待办的日期清单")
+                continue
         explicit_self_list = bool(header or CHECKBOX.search(text) or conv.get("account_key") == "self-import")
         if REJECT.search(text) or (
             parts and not own and (header or (group and policy["priority"] != "focus"))
@@ -386,13 +449,21 @@ def classify(conv):
         ):
             reasons.append("他人清单、转发、回顾或愿望")
         elif parts and own and explicit_self_list:
+            stamp = source_clock(m["t"], policy["timezone"]) if date_list else m["t"]
             for part in parts:
                 if len(part) > 500:
                     reasons.append("隔离超长清单项")
                     continue
                 if re.match(r"^(?:已完成|已提交|已办|已取消|希望|愿望|\[[xX]\]|✅)", part):
                     continue
-                fields = infer_times(part, m["t"], header=header)
+                if date_list and _PLAN_CLOCK.search(part) and not DATE_TOKEN.search(part):
+                    # A clock without its own date belongs to the plan, even when written the night before.
+                    fields = infer_times(f"{header} {part}", stamp)
+                    fields["scheduled_date"] = resolve(header, stamp)[:10]
+                else:
+                    fields = infer_times(part, stamp, header=header)
+                if date_list:
+                    fields["date_list"] = True
                 if not policy["auto_list"]:
                     fields["decision"] = "candidate"
                 lists.append(dict(title=part, owner="我", evidence=[[m["event_id"], part]], **fields))
@@ -1011,7 +1082,7 @@ def extract(conv, settings, invoke, check, existing):
                 if _is_duplicate_task(t["title"], day, seen_records):
                     reasons.append("模糊去重跳过")
                     continue
-                if llm_new_count >= batch_cap:
+                if llm_new_count >= batch_cap and not conv.get("protect_recent"):
                     if not capped_logged:
                         reasons.append(f"单会话提炼超出上限，保留前 {MAX_LLM_TASKS_PER_CONVERSATION} 项")
                         capped_logged = True
@@ -1066,6 +1137,24 @@ def bind(db, task, refs, sid):
         db.execute("INSERT OR IGNORE INTO evidence VALUES(?,?,?)", (task.task_uuid, eid, fragment))
 
 
+def _older_than_evidence(db, sid, task, refs):
+    """Late WeChat backfill must not revise a task based on a newer message."""
+    if not refs:
+        return False
+    incoming = db.execute(
+        "SELECT sent_at FROM source_events WHERE source_id=? AND event_id IN (SELECT value FROM json_each(?))",
+        (sid, encode([eid for eid, _ in refs])),
+    )
+    newest = max((_parse_iso_to_unix(r[0]) for r in incoming), default=0)
+    prior = db.execute(
+        """SELECT m.sent_at FROM evidence e JOIN source_events m USING(event_id)
+           JOIN sources s USING(source_id)
+           WHERE e.task_id=? AND m.source_id=? AND s.provider='wechat'""",
+        (task.task_uuid, sid),
+    )
+    return any(_parse_iso_to_unix(r[0]) > newest for r in prior)
+
+
 def resolve_status(service, db, item, sid=None):
     try:
         task = service.get(item["id"], db)
@@ -1082,6 +1171,8 @@ def resolve_status(service, db, item, sid=None):
     if not action:
         return
     if sid:
+        if _older_than_evidence(db, sid, task, [item["evidence"]]):
+            return
         bind(db, task, [item["evidence"]], sid)
     return service.change(
         task.id,
@@ -1100,6 +1191,8 @@ def _supplement(service, db, sid, fields, refs):
     if not any(r["id"] == ref for r in model_tasks(db, sid, supplements=True)):
         return
     task = service.get(ref, db)
+    if _older_than_evidence(db, sid, task, refs):
+        return
     if all(
         db.execute("SELECT 1 FROM evidence WHERE task_id=? AND event_id=?", (task.task_uuid, eid)).fetchone()
         for eid, _ in refs
@@ -1150,12 +1243,32 @@ def apply(store, conv, output, batch_id, limit, *, counts=None):
                 continue
             is_self_checklist = idx < checklist_count
             day = _task_day(fields)
-            if not is_self_checklist:
-                if cycle_budget is not None and non_checklist_created >= cycle_budget:
+            if fields.pop("date_list", False) and is_self_checklist:
+                # A daily plan can repeat an existing manual task. Never reschedule
+                # it or expose its title/metadata to the model as chat context.
+                matches = db.execute(
+                    """SELECT id FROM tasks t WHERE title=? AND source_platform='manual'
+                       AND decision='accepted' AND status IN ('todo','doing')
+                       AND NOT EXISTS (SELECT 1 FROM task_sources s WHERE s.task_id=t.task_uuid
+                                       AND s.kind='message') LIMIT 2""", (fields["title"],)
+                ).fetchall()
+                if len(matches) == 1:
+                    output.setdefault("manual_matches", {})[str(idx)] = matches[0][0]
                     continue
+                if matches:
+                    fields["decision"] = "candidate"
+            if not is_self_checklist:
                 if _is_low_signal_title(fields["title"]):
                     continue
                 if _is_duplicate_task(fields["title"], day, seen_records):
+                    continue
+                if cycle_budget is not None and non_checklist_created >= cycle_budget:
+                    if conv.get("protect_recent") or output.get("defer_excess"):
+                        # Keep the unconsumed items on the ready receipt for the next cycle.
+                        stop = idx
+                        if counts is not None:
+                            counts["capped"] = True
+                        break
                     continue
             identity = digest([sorted(refs), fields["title"]])
             key = (conv["provider"], conv["account_key"], conv["talker"], "message", identity)
@@ -1312,6 +1425,9 @@ def process(store, conv, settings, invoke, check, existing, *, budget=None, stat
             used = False
         else:
             output = extract(conv, settings, invoke, check, existing)
+            if conv.get("protect_recent"):
+                # A receipt may outlive the rolling window while waiting for another patrol.
+                output["defer_excess"] = True
             used = output["model_used"]
             stats["elapsed"] = int((time.monotonic() - start) * 1000)
             with store.service.transaction() as db:
@@ -1340,8 +1456,9 @@ def process(store, conv, settings, invoke, check, existing, *, budget=None, stat
             stats["batches"] += 1
             stats["processed"] += processed
             stats["remaining"] = remaining
-            if not remaining:
+            if not remaining or counts.get("capped"):
                 break
+        stats["capped"] = counts.get("capped", False)
         stats["non_checklist_added"] = counts.get("non_checklist_added", 0)
         return added, resolved, used
     except Exception as exc:
@@ -1360,14 +1477,20 @@ def process(store, conv, settings, invoke, check, existing, *, budget=None, stat
                 if children:
                     stats["children"] = children
                     return [], [], False
-            state = "dead_letter" if row["attempts"] >= MAX_BATCH_ATTEMPTS else "failed"
+            status = llm_http_status(exc)
+            service_error = status in (401, 402, 403, 408, 429) or (status is not None and status >= 500)
+            # A service outage says nothing about the content of a recent message.
+            # Undo only this claim's attempt. Preserve all prior content failures.
+            refund = int(conv.get("protect_recent", False) and service_error)
+            state = "dead_letter" if row["attempts"] - refund >= MAX_BATCH_ATTEMPTS else "failed"
             db.execute(
                 "UPDATE source_events SET state=?,error=? WHERE batch_id=? AND state IN ('queued','failed')",
                 (state, llm_error_code(exc), batch),
             )
             db.execute(
-                "UPDATE extraction_runs SET state=?,updated_at=? WHERE batch_id=? AND state NOT IN ('done','held','dead_letter')",
-                (state, now(), batch),
+                """UPDATE extraction_runs SET state=?,updated_at=?,attempts=max(0,attempts-?)
+                   WHERE batch_id=? AND state NOT IN ('done','held','dead_letter')""",
+                (state, now(), refund, batch),
             )
         raise
 
@@ -1395,6 +1518,86 @@ def model_tasks(db, sid, *, supplements=False):
         return [{"id": r["id"], "title": r["title"]} for r in rows
                 if r["status"] in ("todo", "doing") and "title" not in r["manual_fields"].split(",")]
     return [r for r in rows if shared.isdisjoint(r["manual_fields"].split(","))]
+
+
+_LOCAL, _PRIORITY, _DAY, _RETRY, _HISTORY = range(5)
+
+
+def _recent_lanes(conv, clock, recent_ids, priority_ids):
+    """Use send time, not the import time of a possibly very large backfill."""
+    from .auto_todo_worker import COMPLETION_SIGNAL_RE
+
+    lanes = defaultdict(deque)
+    parents = {}
+    ordered = []
+    for block in chunks(conv):
+        priorities = {}
+        for msg in block:
+            age = clock - _parse_iso_to_unix(msg["t"])
+            if -300 <= age <= 86400:
+                recent_ids.add(msg["event_id"])
+                if age <= ingestion.WECHAT_PRIORITY_HOURS * 3600:
+                    priority_ids.add(msg["event_id"])
+                    priorities[msg["event_id"]] = _PRIORITY
+                else:
+                    priorities[msg["event_id"]] = _DAY
+
+        if not priorities:
+            ordered.append([_HISTORY, block])
+        elif block[0].get("batch_id"):
+            # Existing receipts (including ready/partially applied ones) are indivisible.
+            if all(is_local_self_checklist(conv, m) for m in block):
+                lane = _LOCAL
+            elif block[0].get("_retry_failed"):
+                lane = _RETRY
+            else:
+                lane = min(priorities.values())
+            ordered.append([lane, block])
+        else:
+            # Preserve the context of a request and acknowledgement across a time
+            # boundary. Only deterministic self lists get their own transaction.
+            def local(m):
+                return m["event_id"] in priorities and is_local_self_checklist(conv, m)
+
+            for own_list, group in groupby(block, local):
+                msgs = list(group)
+                lane = _LOCAL if own_list else min(priorities.get(m["event_id"], _HISTORY) for m in msgs)
+                ordered.append([lane, msgs])
+
+    # Keep an explicit reply behind its pending parent even across a time boundary.
+    # Assign the parent the same priority without moving the rest of the backlog.
+    for entry in ordered:
+        for msg in entry[1]:
+            if msg.get("server_id"):
+                parents[msg["server_id"]] = entry
+    for index in reversed(range(len(ordered))):
+        lane, msgs = ordered[index]
+        for msg in msgs:
+            parent = parents.get(msg.get("reply_id"))
+            # Old clients often omit reply IDs for a cancellation or correction.
+            # Keep the immediately preceding request in front of that follow-up.
+            if (not parent and not msg.get("reply_id") and index and lane in (_PRIORITY, _DAY)
+                    and (SIGNAL.search(msg["text"]) or SUPPLEMENT.search(msg["text"])
+                         or COMPLETION_SIGNAL_RE.search(msg["text"]))):
+                parent = ordered[index - 1]
+            if parent and lane != _LOCAL:
+                parent[0] = min(parent[0], lane)
+    for lane, msgs in ordered:
+        lanes[lane].append(msgs)
+    return lanes
+
+
+def _next_lane(lanes, processed):
+    if lanes[_LOCAL]:
+        return _LOCAL
+    # In a busy patrol reserve every fifth budget slot for older work.
+    if processed % 5 == 4 and lanes[_HISTORY]:
+        return _HISTORY
+    if processed % 5 == 3:
+        for lane in (_RETRY, _DAY):
+            if lanes[lane]:
+                return lane
+    return next(lane for lane in (_PRIORITY, _DAY, _RETRY, _HISTORY) if lanes[lane])
 
 
 def run_queue(
@@ -1433,13 +1636,14 @@ def run_queue(
             ingestion.stage(db, sid, conv["messages"])
     added, resolved, errors, sent, processed = [], [], [], 0, 0
     completed_sources, filtered, elapsed, item_count = set(), 0, 0, 0
-    convs = ingestion.queued(store, provider, pulled.get("account_key"))
+    recent_first = provider == "wechat" and not settings.get("legacy_only")
+    convs = ingestion.queued(store, provider, pulled.get("account_key"), include_retry_state=recent_first)
     total_queued = sum(len(c["messages"]) for c in convs)
     handled_msgs = 0
     started = time.monotonic()
     budget_stopped = False
 
-    def source_batches(conv):
+    def source_batches(conv, blocks):
         # Initialize lazily. Each suspended iterator owns its incremental context.
         with store._connect() as db:
             if not source_allowed(db, conv["source_id"]):
@@ -1470,22 +1674,46 @@ def run_queue(
                        AND NOT EXISTS (SELECT 1 FROM evidence WHERE task_id=t.task_uuid)""",
                     (conv["name"], provider),
                 ) if r["id"] in legacy_ids]
-        blocks = deque(chunks(conv))
+        if blocks is None:
+            blocks = deque(chunks(conv))
         while blocks:
             msgs = blocks.popleft()
             if settings.get("legacy_only") and msgs[0].get("batch_id"):
                 return
             yield conv, msgs, existing, blocks
 
-    # ingestion.queued is stable, focus first. Failed streams are not requeued.
-    active = deque(source_batches(conv) for conv in convs)
+    # Within each lane keep the existing focus-first, least-recently-served
+    # round robin. Other providers and the legacy importer retain their FIFO.
+    lanes = [deque() for _ in range(5)]
+    priority_ids, recent_ids, recent_sources = set(), set(), set()
+    failed_sources, capped = set(), set()
+    model_blocked = False
+    clock = time.time()
+    for conv in convs:
+        if recent_first:
+            for lane, blocks in _recent_lanes(conv, clock, recent_ids, priority_ids).items():
+                if lane != _HISTORY:
+                    recent_sources.add(conv["source_id"])
+                lanes[lane].append(source_batches(dict(conv), blocks))
+        else:
+            lanes[_HISTORY].append(source_batches(conv, None))
     conv_llm_added = defaultdict(int)
-    while active and processed < budget:
+    while any(lanes) and processed < budget:
+        lane = _next_lane(lanes, processed)
+        active = lanes[lane]
         stream = active.popleft()
         item = next(stream, None)
         if item is None:
             continue
         conv, msgs, existing, blocks = item
+        sid = conv["source_id"]
+        if sid in failed_sources or sid in capped:
+            continue
+        remaining_cap = max(0, MAX_LLM_TASKS_PER_CONVERSATION - conv_llm_added[sid])
+        if not remaining_cap and sid in recent_sources:
+            capped.add(sid)
+            budget_stopped = True
+            continue
         if callable(cancel_check) and cancel_check():
             budget_stopped = True
             break
@@ -1496,11 +1724,10 @@ def run_queue(
             rem = max(0, total_queued - handled_msgs)
             on_progress(f"AI 提炼中 · 第 {processed + 1} 批（待处理约 {rem} 条）")
         stats = {}
-        remaining_cap = max(0, MAX_LLM_TASKS_PER_CONVERSATION - conv_llm_added[conv["source_id"]])
         try:
             created, changed, used = process(
                 store,
-                dict(conv, messages=msgs, cycle_new_budget=remaining_cap),
+                dict(conv, messages=msgs, cycle_new_budget=remaining_cap, protect_recent=lane != _HISTORY),
                 settings,
                 invoke,
                 check,
@@ -1512,7 +1739,10 @@ def run_queue(
                 blocks.extendleft(reversed(stats["children"]))
                 active.append(stream)
                 continue
-            if stats.get("remaining"):
+            if stats.get("capped"):
+                capped.add(sid)
+                budget_stopped = True
+            elif stats.get("remaining"):
                 blocks.appendleft(msgs)
             conv_llm_added[conv["source_id"]] += stats.get("non_checklist_added", 0)
             added.extend(created)
@@ -1531,8 +1761,10 @@ def run_queue(
                     when = (t.get("starts_at") or t.get("scheduled_date") or t.get("deadline") or "")[:16]
                     title = " ".join(t["title"].split())[:48]
                     conv["recent_titles"].append(f"未完成 {when} {title}" if when else f"未完成 {title}")
-            active.append(stream)
+            if blocks:
+                active.append(stream)
         except Exception as exc:
+            failed_sources.add(sid)
             errors.append({"source_id": conv["source_id"], "error": llm_error_code(exc)})
             # A failed model must not hide delivery replies across a silence boundary.
             from .delivery import observe
@@ -1544,6 +1776,11 @@ def run_queue(
                     if db.execute("SELECT 1 FROM sources WHERE source_id=? AND revision=?",
                                   (conv["source_id"], conv["revision"])).fetchone():
                         observe(store.service, db, conv["source_id"], replies)
+            if recent_first and llm_http_status(exc) in (401, 402, 403, 429):
+                # Local plans run first. Stop spending requests on a blocked backend
+                # for the rest of this patrol, leaving every unclaimed batch intact.
+                model_blocked = True
+                break
         finally:
             elapsed += stats.get("elapsed", 0)
             processed += max(stats.get("batches", 0), 1)
@@ -1551,13 +1788,27 @@ def run_queue(
             if not stats.get("children") and not stats.get("remaining"):
                 handled_msgs += len(msgs)
     with store._connect() as db:
+        # Count only the sources admitted into this patrol, including when the
+        # same desktop has other accounts with unconsumed work.
+        scope = encode([c["source_id"] for c in convs])
         remaining_items = db.execute(
             """SELECT coalesce(sum(json_array_length(r.output,'$.tasks') -
               coalesce(json_extract(r.output,'$.applied'),0)),0) FROM extraction_runs r
-              JOIN sources s ON r.source_id=s.source_id WHERE s.provider=? AND r.state NOT IN ('done','dead_letter') AND r.output IS NOT NULL""",
-            (provider,),
+              WHERE r.source_id IN (SELECT value FROM json_each(?))
+              AND r.state NOT IN ('done','dead_letter') AND r.output IS NOT NULL""",
+            (scope,),
         ).fetchone()[0]
-        pending = sum(s["pending"] for s in ingestion.sources(db) if s["provider"] == provider)
+        pending = db.execute(
+            """SELECT count(*) FROM source_events WHERE source_id IN (SELECT value FROM json_each(?))
+               AND state IN ('queued','failed')""", (scope,)
+        ).fetchone()[0]
+        recent_pending, recent_failed, priority_pending = db.execute(
+            """SELECT count(*),coalesce(sum(state='failed'),0),
+                      count(*) FILTER (WHERE event_id IN (SELECT value FROM json_each(?)))
+               FROM source_events WHERE event_id IN (SELECT value FROM json_each(?))
+               AND state IN ('queued','failed')""",
+            (encode(list(priority_ids)), encode(list(recent_ids))),
+        ).fetchone()
         dead_letters = db.execute(
             """SELECT count(*) FROM extraction_runs r JOIN sources s USING(source_id)
                WHERE s.provider=? AND r.state='dead_letter' AND (? IS NULL OR s.account_key=?)""",
@@ -1571,6 +1822,10 @@ def run_queue(
         completed_tasks=completed,
         status_changes=resolved,
         pending=pending,
+        recent_pending=recent_pending,
+        priority_pending=priority_pending,
+        recent_failed=recent_failed,
+        model_blocked=model_blocked,
         dead_letter_count=dead_letters,
         llm_errors=errors,
         candidates_sent_to_llm=sent,

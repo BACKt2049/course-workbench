@@ -313,7 +313,18 @@ class LLMOutputError(ValueError):
         super().__init__(self.messages[self.code])
 
 
+def llm_http_status(exc):
+    """Return only an HTTP status, never request URLs, headers or response text."""
+    for error in (exc, exc.__cause__):
+        if isinstance(error, urllib.error.HTTPError) and isinstance(error.code, int) and 400 <= error.code < 600:
+            return int(error.code)
+    return None
+
+
 def llm_error_code(exc):
+    status = llm_http_status(exc)
+    if status:
+        return f"HTTP {status}"
     if isinstance(exc, LLMOutputError) and exc.code in LLMOutputError.messages:
         return "ValueError:" + exc.code
     name = type(exc).__name__
