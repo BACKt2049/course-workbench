@@ -1520,7 +1520,9 @@ def model_tasks(db, sid, *, supplements=False):
     return [r for r in rows if shared.isdisjoint(r["manual_fields"].split(","))]
 
 
-_LOCAL, _PRIORITY, _DAY, _RETRY, _HISTORY = range(5)
+_LOCAL, _OWN, _DIRECT, _PRIORITY, _DAY_OWN, _DAY_DIRECT, _DAY, _RETRY, _HISTORY = range(9)
+_HOT = (_OWN, _DIRECT, _PRIORITY)
+_TODAY = (_DAY_OWN, _DAY_DIRECT, _DAY)
 
 
 def _recent_lanes(conv, clock, recent_ids, priority_ids):
@@ -1530,6 +1532,7 @@ def _recent_lanes(conv, clock, recent_ids, priority_ids):
     lanes = defaultdict(deque)
     parents = {}
     ordered = []
+    direct = conv.get("is_group") is False and not conv["talker"].startswith("gh_")
     for block in chunks(conv):
         priorities = {}
         for msg in block:
@@ -1538,9 +1541,11 @@ def _recent_lanes(conv, clock, recent_ids, priority_ids):
                 recent_ids.add(msg["event_id"])
                 if age <= ingestion.WECHAT_PRIORITY_HOURS * 3600:
                     priority_ids.add(msg["event_id"])
-                    priorities[msg["event_id"]] = _PRIORITY
+                    window = _HOT
                 else:
-                    priorities[msg["event_id"]] = _DAY
+                    window = _TODAY
+                # Promote the whole context block, including replies from others.
+                priorities[msg["event_id"]] = window[0 if msg.get("is_self") else 1 if direct else 2]
 
         if not priorities:
             ordered.append([_HISTORY, block])
@@ -1576,7 +1581,7 @@ def _recent_lanes(conv, clock, recent_ids, priority_ids):
             parent = parents.get(msg.get("reply_id"))
             # Old clients often omit reply IDs for a cancellation or correction.
             # Keep the immediately preceding request in front of that follow-up.
-            if (not parent and not msg.get("reply_id") and index and lane in (_PRIORITY, _DAY)
+            if (not parent and not msg.get("reply_id") and index and lane in (*_HOT, *_TODAY)
                     and (SIGNAL.search(msg["text"]) or SUPPLEMENT.search(msg["text"])
                          or COMPLETION_SIGNAL_RE.search(msg["text"]))):
                 parent = ordered[index - 1]
@@ -1593,11 +1598,16 @@ def _next_lane(lanes, processed):
     # In a busy patrol reserve every fifth budget slot for older work.
     if processed % 5 == 4 and lanes[_HISTORY]:
         return _HISTORY
+    # Give private chats and group notices a turn even under sustained self traffic.
+    if processed % 5 == 1 and lanes[_DIRECT]:
+        return _DIRECT
+    if processed % 5 == 2 and lanes[_PRIORITY]:
+        return _PRIORITY
     if processed % 5 == 3:
-        for lane in (_RETRY, _DAY):
+        for lane in (_RETRY, *_TODAY):
             if lanes[lane]:
                 return lane
-    return next(lane for lane in (_PRIORITY, _DAY, _RETRY, _HISTORY) if lanes[lane])
+    return next(lane for lane in (*_HOT, *_TODAY, _RETRY, _HISTORY) if lanes[lane])
 
 
 def run_queue(
@@ -1684,7 +1694,7 @@ def run_queue(
 
     # Within each lane keep the existing focus-first, least-recently-served
     # round robin. Other providers and the legacy importer retain their FIFO.
-    lanes = [deque() for _ in range(5)]
+    lanes = [deque() for _ in range(_HISTORY + 1)]
     priority_ids, recent_ids, recent_sources = set(), set(), set()
     failed_sources, capped = set(), set()
     model_blocked = False
@@ -1698,8 +1708,9 @@ def run_queue(
         else:
             lanes[_HISTORY].append(source_batches(conv, None))
     conv_llm_added = defaultdict(int)
+    scheduled = 0
     while any(lanes) and processed < budget:
-        lane = _next_lane(lanes, processed)
+        lane = _next_lane(lanes, scheduled)
         active = lanes[lane]
         stream = active.popleft()
         item = next(stream, None)
@@ -1782,6 +1793,7 @@ def run_queue(
                 model_blocked = True
                 break
         finally:
+            scheduled += int(lane != _LOCAL)
             elapsed += stats.get("elapsed", 0)
             processed += max(stats.get("batches", 0), 1)
             item_count += stats.get("processed", 0)

@@ -43,6 +43,34 @@ class RecentQueue(unittest.TestCase):
     def run_queue(self, invoke=lambda p: [], **kwargs):
         return extraction.run_queue(self.store, {"account_key": "test"}, self.settings, invoke, None, **kwargs)
 
+    def test_self_then_private_then_busy_focus_group(self):
+        with self.s.transaction() as db:
+            private = ingestion.register(db, "wechat", "test", "wxid_demo", "private")
+        busy = self.source("busy", priority="focus", batch_size=1)
+        self.stage(busy, *(self.msg(i, "请提交群聊作业", i) for i in range(1, 30)))
+        self.stage(private, self.msg(31, "请提交私聊报告", 1200))
+        self.stage(self.sid, self.msg(32, "请准备讨论材料", 3601),
+                   self.msg(33, "我明天提交自己的材料", 3600, own=True))
+        model = Mock(return_value=[])
+        self.run_queue(model, budget=3)
+        calls = [call.args[0] for call in model.call_args_list]
+        self.assertEqual(len(calls), 3)
+        self.assertIn("自己的材料", calls[0])
+        self.assertIn("讨论材料", calls[0])
+        self.assertIn("私聊报告", calls[1])
+        self.assertIn("群聊作业", calls[2])
+
+    def test_day_private_beats_day_group_but_not_fresh_group(self):
+        with self.s.transaction() as db:
+            private = ingestion.register(db, "wechat", "test", "wxid_demo", "private")
+        self.stage(self.source("busy", priority="focus"), self.msg(1, "请提交旧群报告", 14400))
+        self.stage(private, self.msg(2, "请提交旧私聊报告", 18000))
+        self.stage(self.sid, self.msg(3, "请提交新群报告", 10))
+        model = Mock(return_value=[])
+        self.run_queue(model, budget=2)
+        self.assertIn("新群报告", model.call_args_list[0].args[0])
+        self.assertIn("旧私聊报告", model.call_args_list[1].args[0])
+
     def test_three_hour_priority_beats_older_focus_and_counts_nested_windows(self):
         focus = self.source("priority", priority="focus", batch_size=1)
         self.stage(focus, self.msg(1, "请提交过窗报告", 10801))
