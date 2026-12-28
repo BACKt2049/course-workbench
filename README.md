@@ -6,7 +6,7 @@
 
 从微信、QQ 和企业微信里找出承诺，把任务、课表和交付记录放在一起。
 
-[**▶ 在线体验**](https://backt2049.github.io/course-workbench/)　·　[下载 Windows x64](https://github.com/BACKt2049/course-workbench/releases/download/v4.0.5.1/BeiyangWorkbench-4.0.5.1-win-x64-Setup.exe)　·　[安装指南](docs/MANUAL_SETUP_GUIDE.md)　·　[English](README.en.md)
+[**▶ 在线体验**](https://backt2049.github.io/course-workbench/)　·　[下载 Windows x64](https://github.com/BACKt2049/course-workbench/releases/download/v4.0.6/BeiyangWorkbench-4.0.6-win-x64-Setup.exe)　·　[安装指南](docs/MANUAL_SETUP_GUIDE.md)　·　[English](README.en.md)
 
 [![北洋工作台互动演示。左边选择最近消息，右边核对实验方案的截止时间并加入待办。点击在线体验。](docs/assets/workbench-demo.png)](https://backt2049.github.io/course-workbench/)
 
@@ -26,9 +26,9 @@
 
 ## 安装与版本
 
-- **[v4.0.5.1 发布说明及校验文件](https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.5.1)** · 微信巡检优先处理最近 3 小时内包含本人发言的对话和私聊，同时给群通知保留处理机会。覆盖升级请沿用原安装目录和数据目录。
+- **[v4.0.6 发布说明及校验文件](https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.6)** · 消息处理回执、Agent 任务协作、后台文字草稿和 RSI 评测已接入工作台；微信只读读取方式保持不变。覆盖升级请沿用原安装目录和数据目录。
 - **首次使用** · 在「来源与规则」中按账号选择会话。空名单不采集。工作台只读聊天，使用云端模型前请检查共享范围。
-- **演示与安装版** · 网页简化了识别和排期操作。第三个示例中的后台起草尚未包含在 v4.0.5.1。安装版可[预览交接材料](docs/assets/beiyang4_handoff.png)，由你核对并发送。验收成果和实际交付分开记录。
+- **演示与安装版** · 网页简化了识别和排期操作，第三个示例仍为简化预览。后台起草已包含在 v4.0.6 安装版，由你核对后验收和交付。验收成果和实际交付分开记录。
 
 [桌面首页](docs/assets/beiyang4_today.png) · [本周安排](docs/assets/beiyang4_week.png) · [校园学习工作台](docs/校园学习工作台.md) · [演示源码](docs/demos/) · [MIT 许可](LICENSE)
 

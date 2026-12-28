@@ -6,7 +6,7 @@
 
 Find tasks in WeChat, QQ and WeCom, plan around classes, and keep a record of what you delivered.
 
-[**▶ Try the demo**](https://backt2049.github.io/course-workbench/) · [Download for Windows x64](https://github.com/BACKt2049/course-workbench/releases/download/v4.0.5.1/BeiyangWorkbench-4.0.5.1-win-x64-Setup.exe) · [Setup guide](docs/MANUAL_SETUP_GUIDE.en.md) · [中文](README.md)
+[**▶ Try the demo**](https://backt2049.github.io/course-workbench/) · [Download for Windows x64](https://github.com/BACKt2049/course-workbench/releases/download/v4.0.6/BeiyangWorkbench-4.0.6-win-x64-Setup.exe) · [Setup guide](docs/MANUAL_SETUP_GUIDE.en.md) · [中文](README.md)
 
 [![Try the interactive demo. Compare a message with its proposed task and confirm the deadline.](docs/assets/workbench-demo.png)](https://backt2049.github.io/course-workbench/)
 
@@ -26,9 +26,9 @@ The demos use fictional messages and prepared drafts. They need no login, read n
 
 ## Install and upgrade
 
-- **[v4.0.5.1 release and checksums](https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.5.1)** · WeChat prioritizes conversations you participated in and direct chats from the last three hours, while reserving time for group notices. Keep your existing installation and data directories when upgrading.
+- **[v4.0.6 release and checksums](https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.6)** · Message review receipts, Agent task collaboration, background text drafts and RSI evaluations are now part of the workbench; the read-only WeChat reader is unchanged. Keep your existing installation and data directories when upgrading.
 - **First run** · Select conversations per account under **来源与规则**. An empty selection collects nothing. Chat access is read-only. Check what you share before enabling a cloud model.
-- **Demo scope** · The web examples simplify message review and scheduling. Background drafting is a development preview outside v4.0.5.1. In the release, [preview the handoff](docs/assets/beiyang4_handoff.png) and send it yourself. Reviewing a draft and confirming delivery are separate actions.
+- **Demo scope** · The web examples simplify message review and scheduling; the third example remains a simplified preview. Background drafting is included in the v4.0.6 installer. Review files before accepting them, and record delivery separately.
 
 [Desktop](docs/assets/beiyang4_today.png) · [Weekly view](docs/assets/beiyang4_week.png) · [Demo source](docs/demos/) · [MIT license](LICENSE)
 
