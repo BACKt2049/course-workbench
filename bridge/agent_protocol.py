@@ -12,7 +12,7 @@ import re
 from typing import Any
 from uuid import UUID
 
-from . import __version__, agent_work, rsi_feedback
+from . import __version__, agent_work, rsi_feedback, t3_feedback
 from .task_service import (
     Conflict, delivery_conflict, digest, local_only_task_ids as _local_only_task_ids, public_task, today_group, validate,
 )
@@ -104,7 +104,7 @@ def _surface(local: bool, surface: str | None) -> str:
 
 def agent_skill_guide(*, collaboration=False) -> str:
     """Self-describing usage contract for any AI agent connecting via CLI, HTTP or MCP."""
-    tools = _MCP_TOOLS + (agent_work.TOOLS if collaboration else ())
+    tools = _MCP_TOOLS + (agent_work.TOOLS + (t3_feedback.TOOL,) if collaboration else ())
     command = "python -I -B scripts/beiyang_mcp.py" if collaboration else "python run.py --task-mcp"
     return (
         f"[beiyang-workbench:agent-skill] Beiyang Workbench v{__version__} AI Protocol\n\n"
@@ -145,7 +145,7 @@ def agent_skill_guide(*, collaboration=False) -> str:
         f"- MCP server:      {command}\n"
         f"- MCP tools:       {', '.join(tools)}\n"
         "                   (+ rsi_summary when running in local-privileged mode)\n"
-    ) + (agent_work.GUIDE if collaboration else "")
+    ) + (agent_work.GUIDE + t3_feedback.GUIDE if collaboration else "")
 
 
 def agent_manifest(*, local: bool = False, surface: str | None = None) -> dict[str, Any]:
@@ -546,6 +546,7 @@ def agent_snapshot(store, *, local: bool = False, surface: str | None = None,
         payload["rsi_feedback"] = rsi_feedback.summarize(store.db_path)
     if collaboration:
         payload["tools"].extend(agent_work.TOOLS)
+        payload["tools"].append(t3_feedback.TOOL)
         payload["collaboration"] = True
     return payload
 

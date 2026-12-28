@@ -99,6 +99,9 @@
             </div>
             <pre id="byInspector" hidden aria-label="只读接力与 RSI 统计" tabindex="0"></pre>
           </section>
+          <button id="feedbackLink" data-view="collaboration" hidden>
+            <span role="status"></span><strong>查看协作动态 →</strong>
+          </button>
           <div id="list"></div>
           <button id="addInline" hidden>＋　添加一项待办</button>
         </div>
@@ -203,6 +206,7 @@
       exams: "考试安排",
       runs: "执行记录",
       results: "成果验收",
+      collaboration: "协作动态",
       platforms: "课程平台",
       sources: "来源与规则",
       roles: "身份管理",
@@ -225,7 +229,7 @@
 
     const embedded = location.hash.startsWith("#embedded/");
     const schoolViews = ["schedule", "courses", "exams", "platforms"];
-    const manageViews = ["roles", "categories", "sources", "runs", "results", "patrols", "reminders", "routines", "workspaces"];
+    const manageViews = ["roles", "categories", "sources", "runs", "results", "collaboration", "patrols", "reminders", "routines", "workspaces"];
     document.body.classList.toggle("embedded", embedded);
     const hashView = () => location.hash.replace(/^#(?:embedded\/)?/, "");
     if (Object.hasOwn(labels, hashView())) view = hashView();
@@ -477,7 +481,7 @@
       ["今天", ["today","routines","reminders"]],
       ["全部任务", ["tasks","inbox","workspaces","archive"]],
       ["课表与考试", ["schedule","courses","exams"]],
-      ["AI 助手", ["results","runs"]],
+      ["AI 助手", ["results","collaboration","runs"]],
       ["设置与来源", ["sources","platforms","roles","categories","patrols"]],
     ];
     const tabLabels = {...labels, tasks:"全部待办", archive:"归档与恢复", sources:"消息来源与规则", platforms:"课程平台扫码"};
@@ -503,6 +507,7 @@
       const school = schoolViews.includes(view);
       document.querySelector(".columns").hidden = school;
       $("messageActions").hidden = view!=="today";
+      $("feedbackLink").hidden = true;
       $("quickBar").hidden = !["today","tasks"].includes(view);
       $("add").hidden = school || manage;
       if (school && campus.data) $("date").textContent = campus.data.today + "　北京时间";
@@ -654,6 +659,74 @@
         if(next)window.scrollBy(0,next.getBoundingClientRect().top-anchorY);
       }
     }
+    let lastFeedRead = 0;
+    function collaborationCenter(info){
+      const tasksById = new Map(tasks.map(t => [t.task_uuid,t]));
+      const page = pageOf(info.items, "collaboration", 40);
+      const t3 = {off:"未开启", unknown:"等待后台核对", configuration:"配置待检查", paused:"已暂停",
+        idle:"待命", sent:"接收端已响应", retry:"等待重试", failed:"重试已停止", rejected:"接收端拒绝",
+        closed:"通知已失效", quiet:"免打扰中"};
+      const worker = info.worker;
+      const draft = info.paused ? "已暂停" : worker.stale ? "需检查巡检状态" :
+        info.used >= info.limit ? "今日额度已用完" : "按委托起草";
+      const summary = `<div class="feedback-summary panel">
+        <div><strong>Codex · ${draft}</strong><small>今日已启动 ${info.used} / ${info.limit} 次</small></div>
+        <div><strong>T3 通知 · ${esc(t3[worker.t3])}</strong><small>仅限新委托的初稿和卡点</small></div>
+        <div><strong>${info.quiet?"免打扰中":"本地巡检"}</strong><small>${worker.last?"上次 "+esc(worker.last):"暂无后台记录"}</small></div>
+      </div>`;
+      const err = info.errors;
+      const health = err.n ? `<button class="feedback-warning" data-view="patrols">
+        <strong>最近 3 小时有 ${err.n} 条消息处理失败</strong>
+        <span>本人发言或私聊 ${err.direct} 条 · 限流 ${err.limited} 条 · 已停止重试 ${err.stopped} 条</span>
+        <span>查看巡检 →</span></button>` : "";
+      const rows = page.rows.map(e=>{
+        const task=tasksById.get(e.task_id);
+        if(!task || task.revision!==e.revision)return "";
+        const link = e.kind==="delivery"?"delivery-task":e.kind==="waiting"?"handoff":
+          ["running","ready","blocked","expired"].includes(e.kind)?"result":"task";
+        const state = ["blocked","expired","overdue"].includes(e.kind) ? "attention" : e.kind==="ready" ? "review" : "";
+        return `<div class="row"><button class="body" data-${link}="${esc(e.task_id)}">
+          <span class="feedback-label ${state}">${esc(e.label)}</span>
+          <strong>${esc(task.title)}</strong>
+          <small>${e.owner?esc(e.owner)+" · ":""}${e.deadline?(e.overdue?"已过截止时间 ":"截止 ")+esc(e.deadline)+" · ":""}${esc(e.hint)}</small>
+        </button></div>`;
+      }).join("");
+      $("list").innerHTML = summary+health+`<div class="by-between feedback-heading">
+        <h3>任务动态 · ${info.items.length}</h3><small>验收和交付由你确认</small>
+        </div><div id="collaboration" class="panel">${rows||'<p class="muted">当前没有需要跟进的任务</p>'}</div>`+page.controls;
+    }
+
+    async function refreshFeed(id){
+      if(view!=="today"&&view!=="collaboration")return;
+      lastFeedRead=Date.now();
+      const info=await api("collaboration").catch(()=>null);
+      if(id!==loadId)return;
+      const button=$("feedbackLink");
+      if(!info || info.version_seq!==versionSeq){
+        button.hidden=true;
+        if(view==="collaboration")$("list").innerHTML='<p class="muted">动态暂不可用，请刷新本地列表。</p>';
+        lastFeedRead=0;
+        return;
+      }
+      if(view==="collaboration"){
+        const data=JSON.stringify(info);
+        if(data!==manageSnapshot||!$("collaboration"))collaborationCenter(info);
+        manageSnapshot=data;
+        return;
+      }
+      const counts=info.counts, alerts=[];
+      if(counts.blocked||counts.expired)alerts.push(`${(counts.blocked||0)+(counts.expired||0)} 项需要你接手`);
+      const ready=info.items.filter(e=>e.kind==="ready"&&!e.handled).length;
+      if(ready)alerts.push(`${ready} 项待验收`);
+      if(info.errors.n)alerts.push(`${info.errors.n} 条消息处理失败`);
+      if(counts.delivery)alerts.push(`${counts.delivery} 项待交付`);
+      if(counts.due||counts.overdue)alerts.push(`${(counts.due||0)+(counts.overdue||0)} 项临期或逾期`);
+      if(counts.queued||counts.running)alerts.push(`${(counts.running||0)+(counts.queued||0)} 项正在处理或等待执行`);
+      const text=alerts.slice(0,3).join("　·　");
+      if(button.firstElementChild.textContent!==text)button.firstElementChild.textContent=text;
+      button.hidden=!text||info.quiet;
+    }
+
     function reminderCenter(info) {
       const names = {deadline:"截止", schedule:"日程", routine:"日常", attention:"待确认", artifact_review:"待验收",
                      delivery:"交付", source_health:"来源异常"};
@@ -724,6 +797,8 @@
       routineUI.sync(routineData);
       versionSeq = stamp.seq;
       connectionRestored();
+      if(view==="collaboration")return refreshFeed(id);
+      if(view==="today")void refreshFeed(id);
       if (schoolViews.includes(view)) return;
       if (!manageViews.includes(view)) return render();
       if(view==="roles")return personal.manageRoles();
@@ -1415,6 +1490,7 @@
           taskPages.set(d.turn,Number(d.index));
           if(d.turn==="agenda")calendar();
           else if(d.turn==="reminders")reminderCenter(JSON.parse(manageSnapshot));
+          else if(d.turn==="collaboration")collaborationCenter(JSON.parse(manageSnapshot));
           else render();
           $(d.turn)?.scrollIntoView({block:"start"});
           return;
@@ -1572,7 +1648,10 @@
         focusUI.calibrate(version.server_time);
         focusUI.tick();
         if (id !== loadId || campus.busy()) return;
-        if (!failures && version.seq === versionSeq) return relay.refresh();
+        if (!failures && version.seq === versionSeq) {
+          if(Date.now()-lastFeedRead>45000)void refreshFeed(id);
+          return relay.refresh();
+        }
         await load(version);
         if (active && $("drawer").open) await progress();
         await runInitialRoute();

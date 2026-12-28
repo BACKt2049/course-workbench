@@ -1,10 +1,13 @@
 """One desktop-approved text draft per tick. No message polling or model call while idle."""
 
 import json
+import os
 from pathlib import Path
+from queue import Empty, SimpleQueue
 import re
 import subprocess
 import tempfile
+from threading import Thread
 import time
 
 from . import agent_work
@@ -143,7 +146,7 @@ class Interrupted(Exception):
 
 def command(executable):
     # Fixed argv, no shell. Task data goes through stdin only.
-    return [str(executable), "exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config",
+    return [str(executable), "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config",
             "--sandbox", "read-only", "-c", 'web_search="disabled"', "-c", "project_doc_max_bytes=0",
             "--disable", "apps", "--disable", "plugins", "--disable", "hooks",
             "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "image_generation",
@@ -151,7 +154,40 @@ def command(executable):
             "--output-schema", "schema.json", "-o", "answer.json", "-"]
 
 
-def generate(executable, prompt, check):
+_STAGES = {
+    "turn.started": "Codex 已开始处理本次委托。",
+    "item.completed": "Codex 已返回草稿内容，等待生成结束。",
+    "turn.completed": "Codex 本轮已结束，正在核对输出格式。",
+}
+
+
+def _drain(stream, stages):
+    """Drain even oversized lines. Only fixed, once-per-turn markers cross threads."""
+    seen = set()
+    while raw := stream.readline(65537):
+        if len(raw) > 65536:
+            while raw and not raw.endswith(b"\n"):
+                raw = stream.readline(65537)
+            continue
+        try:
+            event = json.loads(raw)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+            continue
+        kind = event["type"]
+        if kind == "item.completed":
+            item = event.get("item")
+            if not isinstance(item, dict) or item.get("type") != "agent_message":
+                continue
+        if kind in (*_STAGES, "turn.failed") and kind not in seen:
+            seen.add(kind)
+            stages.put(kind)
+
+
+def generate(executable, prompt, check, *, on_stage=None):
+    from . import t3_feedback
+
     if not Path(executable).is_absolute() or not Path(executable).is_file():
         raise FileNotFoundError("未找到 Codex")
     with tempfile.TemporaryDirectory(prefix="beiyang-draft-") as directory, tempfile.TemporaryFile() as stdin:
@@ -160,20 +196,45 @@ def generate(executable, prompt, check):
         stdin.write(prompt.encode("utf-8"))
         stdin.seek(0)
         check()
-        with subprocess.Popen(command(executable), stdin=stdin, cwd=root, stdout=subprocess.DEVNULL,
+        stages = SimpleQueue()
+        child_env = {k: v for k, v in os.environ.items()
+                     if k.upper() not in (t3_feedback.URL_ENV, t3_feedback.SECRET_ENV)}
+
+        def collect():
+            while True:
+                try:
+                    kind = stages.get_nowait()
+                except Empty:
+                    return
+                if kind == "turn.failed":
+                    raise RuntimeError("Codex 本轮执行失败")
+                if on_stage:
+                    on_stage(_STAGES[kind])
+
+        with subprocess.Popen(command(executable), stdin=stdin, cwd=root, stdout=subprocess.PIPE, env=child_env,
                               stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
             deadline = time.monotonic() + TIMEOUT
+            reader = Thread(target=_drain, args=(proc.stdout, stages), daemon=True)
             try:
+                reader.start()
                 while proc.poll() is None:
                     if time.monotonic() >= deadline:
                         raise TimeoutError()
                     try:
-                        proc.wait(timeout=3)
+                        proc.wait(timeout=2)
                     except subprocess.TimeoutExpired:
                         check()
+                        collect()
+                reader.join(timeout=2)
+                if reader.is_alive():
+                    raise TimeoutError()
+                check()
+                collect()
             finally:
                 if proc.poll() is None:
                     proc.kill()
+                    proc.wait()
+                    reader.join(timeout=2)
             if proc.returncode:
                 raise RuntimeError("Codex 执行失败")
         check()
@@ -235,8 +296,12 @@ def tick(store, executable, *, runner=generate):
                     or task.task_uuid in agent_restricted_tasks(db)):
                 raise Interrupted()
         if time.monotonic() >= next_report:
-            send("仍在生成文字初稿，尚未交回。")
-            next_report = time.monotonic() + 90
+            report("仍在生成文字初稿，尚未交回。")
+
+    def report(message):
+        nonlocal next_report
+        send(message)
+        next_report = time.monotonic() + 90
 
     try:
         try:
@@ -244,7 +309,10 @@ def tick(store, executable, *, runner=generate):
             prompt = brief(task)
             send("已核对本次委托，正在起草文字成果。")
             check()
-            answer = runner(executable, prompt, check)
+            if runner is generate:
+                answer = runner(executable, prompt, check, on_stage=report)
+            else:
+                answer = runner(executable, prompt, check)
             check()
             if answer:
                 send("文字初稿已保存到工作区，请核对后验收。", "ready", answer)

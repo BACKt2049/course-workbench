@@ -26,7 +26,8 @@ def check_text_contrast(browser):
       <button class="cp-block tone7"><b>考试</b></button>
       <span class="tag high">优先</span></div>'''
     for sheet, theme in [("workbench","light"), ("mobile","light"), ("mobile","dark")]:
-        page = browser.new_page()
+        # Measure settled colors, never a transient frame between style sheets.
+        page = browser.new_page(reduced_motion="reduce")
         try:
             focus = """<section id="focusHero"><div class="focus-summary">
               <strong>此刻专注</strong><span class="focus-chip">正在计时</span>
@@ -39,7 +40,10 @@ def check_text_contrast(browser):
               <span class="due-countdown">01:00:00</span><span class="due-countdown soon">04:50</span>
               <span class="due-countdown late">超时</span><div id="connBanner"><span>重新连接</span></div>
               <div id="timerDetail"><span class="focus-warning">仍待交付</span></div>"""
-            markup = samples + (focus if sheet == "workbench" else "")
+            feedback = """<div id="collaboration"><span class="feedback-label">正在处理</span>
+              <span class="feedback-label review">待你验收</span><span class="feedback-label attention">需要补充</span></div>
+              <button class="feedback-warning">消息处理异常</button><button id="feedbackLink">协作动态</button>"""
+            markup = samples + (focus + feedback if sheet == "workbench" else "")
             page.set_content('<html data-theme="'+theme+'"><body>'+markup+'</body></html>')
             for name in ("theme", sheet, "campus"):
                 page.add_style_tag(path=f"bridge/tju/{name}.css")

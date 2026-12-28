@@ -206,7 +206,7 @@ def execute(service, name, args, *, background=False, draft=None):
     from .agent_protocol import _active_handoff_map, _task_receipt, resolve_task_ref
 
     if background:
-        from . import unattended
+        from . import t3_feedback, unattended
     if draft is not None and not (background and name == "finish_claim" and args.get("outcome") == "ready"):
         raise ValueError("仅本机后台可交回草稿")
     message = _validate(name, args)
@@ -258,6 +258,7 @@ def execute(service, name, args, *, background=False, draft=None):
                 # Same BEGIN IMMEDIATE as the claim. The durable run consumes
                 # one daily slot even on timeout, cancellation or power loss.
                 scope["day"] = unattended.reserve(db, task)
+                t3_feedback.bind(service.store, scope)
                 agent = unattended.AGENT
             # Bind this run to the claimant without persisting the private key.
             binding = digest([rid, tid, expected, args["work_key"]])
@@ -292,6 +293,8 @@ def execute(service, name, args, *, background=False, draft=None):
             progress = row["progress"] + f"\n{stamp} · {label} · {message}"
             if len(progress) > 4000:
                 progress = progress[-4000:].partition("\n")[2]
+            if background and outcome:
+                t3_feedback.enqueue(service.store, scope, outcome)
             db.execute("UPDATE action_runs SET status=?,scope=?,progress=?,updated_at=?,pid=? WHERE run_id=?",
                        (status, encode(dict(scope, step=step, outcome=outcome)), progress, stamp, os.getpid(), rid))
             if draft is not None:

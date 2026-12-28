@@ -202,6 +202,11 @@ class TaskAPI:
                     task_uuids=body.get("task_uuids"),
                     retry=bool(body.get("retry")),
                 )
+        if route == ["collaboration"] and method == "GET":
+            if not self.local:
+                raise PermissionError()
+            from .collaboration import center
+            return center(self.store)
         if route[:1] == ["reminders"]:
             if not self.local:
                 raise PermissionError()

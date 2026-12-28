@@ -51,7 +51,8 @@ class AgentWorkTests(unittest.TestCase):
     def test_opt_in_only(self):
         for enabled in (False, True):
             tools = rpc(self.api, {"method": "tools/list"}, collaboration=enabled)["tools"]
-            self.assertEqual(len(tools), 9 if enabled else 6)
+            self.assertEqual(len(tools), 10 if enabled else 6)
+            self.assertEqual("resolve_event" in {t["name"] for t in tools}, enabled)
             for item in tools:
                 if item["name"] == "snapshot":
                     self.assertEqual("claimable_only" in item["inputSchema"]["properties"], enabled)
@@ -319,7 +320,7 @@ class AgentWorkTests(unittest.TestCase):
 
         init, tools, claim = send({"method": "initialize"}, {"method": "tools/list"}, request("claim_task", **self.args))
         self.assertIn("claim_task", init["result"]["instructions"])
-        self.assertEqual(len(tools["result"]["tools"]), 9)
+        self.assertEqual(len(tools["result"]["tools"]), 10)
         receipt = json.loads(claim["result"]["content"][0]["text"])
         denied, ok = send(request("report_progress", **self.progress(receipt, work_key=str(uuid4()))),
                           request("finish_claim", **self.progress(receipt, outcome="returned")))

@@ -601,3 +601,21 @@ progress::-webkit-progress-value { background:#0875bc; }
 @container (max-width: 390px) {
   #byOwners button { flex-basis: 45%; }
 }
+
+#feedbackLink:not([hidden]), .feedback-warning, .feedback-summary {
+  display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center;
+  width:100%; gap:8px 18px; padding:13px 16px; margin-bottom:16px; text-align:left;
+}
+#feedbackLink { background:var(--soft); color:var(--navy); font-size:13px; }
+#feedbackLink strong { color:var(--blue); }
+.feedback-summary { padding:18px; gap:16px; color:var(--navy); }
+.feedback-summary small, #collaboration small { display:block; margin-top:5px; line-height:1.6; }
+.feedback-warning { color:#873c14; background:#fff3e5; border-color:#f1d2ae; }
+.feedback-heading { margin:20px 0 10px; }
+#collaboration .feedback-label {
+  float:right; margin-left:10px; padding:3px 9px; font-size:13px; font-weight:600;
+  color:var(--blue); background:var(--soft); border-radius:6px;
+}
+#collaboration .feedback-label.attention { color:#873c14; background:#fff3e5; }
+#collaboration .feedback-label.review { color:#12604b; background:#e1f5ed; }
+#collaboration p { padding:24px 18px; text-align:center; }

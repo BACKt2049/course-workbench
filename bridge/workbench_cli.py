@@ -12,7 +12,7 @@ import time
 import webbrowser
 from urllib.parse import urlencode
 
-from . import __version__, agent_protocol, agent_work, devices, ingestion, extraction, recovery
+from . import __version__, agent_protocol, agent_work, devices, ingestion, extraction, recovery, t3_feedback
 from .config import INBOX_DB_PATH, BUNDLES_DIR
 from .course import read_export
 from .parser import build_bundle
@@ -219,7 +219,8 @@ def _rpc(api, request, collaboration):
             protocolVersion="2025-03-26",
             capabilities={"tools": {}},
             serverInfo={"name": "task-workbench", "version": __version__},
-            instructions=agent_protocol.START_HERE + (agent_work.GUIDE if collaboration else ""),
+            instructions=(t3_feedback.GUIDE if collaboration else "") + agent_protocol.START_HERE
+                         + (agent_work.GUIDE if collaboration else ""),
         )
     if method == "ping":
         return {}
@@ -277,6 +278,8 @@ def _rpc(api, request, collaboration):
         ]
         if collaboration:
             tools.extend(agent_work.tool_specs(tool, task_id, op_id))
+            tools.append(tool(t3_feedback.TOOL, "仅凭工作台通知编号复核交回状态。不可据此读取任务、认领或提交。",
+                              event_id={"type": "string", "pattern": "^[0-9a-f]{32}$"}))
         if api.local:
             tools.append(tool("rsi_summary", "读取本机脱敏 RSI 纠错统计（不含聊天原文）"))
         return {"tools": tools}
@@ -313,6 +316,12 @@ def _rpc(api, request, collaboration):
         if set(args) != {"task_id"}:
             raise ValueError("context 仅需要 task_id")
         data = agent_protocol.agent_task_context(api.store, args["task_id"], surface="mcp", collaboration=collaboration)
+    elif name == t3_feedback.TOOL:
+        if not collaboration:
+            raise PermissionError("需要协作模式")
+        if set(args) != {"event_id"}:
+            raise ValueError("resolve_event 仅需要 event_id")
+        data = t3_feedback.resolve(api.store, args["event_id"])
     elif name in agent_work.TOOLS:
         if not collaboration:
             raise PermissionError("需要协作模式")
