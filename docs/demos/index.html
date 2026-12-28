@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="在最近的微信消息里，找出你答应的事，核对时间，再决定是否加入待办。 北洋工作台互动演示，全部使用虚构数据。">
+  <meta name="referrer" content="no-referrer">
+  <title>消息识别 · 北洋工作台互动演示</title>
+  <link rel="icon" href="mark.svg">
+  <link rel="stylesheet" href="demo.css">
+  <script defer src="demo.js"></script>
+  <script defer src="index.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <a class="brand" href="index.html"><img src="mark.svg" width="31" height="31" alt="">北洋工作台</a>
+      <nav aria-label="演示场景">
+        <a href="index.html" aria-current="page">消息识别</a>
+        <a href="today.html">今日工作台</a>
+        <a href="handoff.html">AI 交接</a>
+      </nav>
+      <a class="repo" href="https://github.com/BACKt2049/course-workbench">GitHub <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="hero">
+      <span class="kicker"><b>01 / 03</b> 互动演示 · v4.0.5.1 工作流程</span>
+      <h1>从一句「我来做」开始</h1>
+      <p>在最近的微信消息里，找出你答应的事，核对时间，再决定是否加入待办。</p>
+    </div>
+    <noscript>请启用 JavaScript 体验本地模拟交互。</noscript>
+    <div class="desk index">
+      <section id="list" aria-label="收件箱"></section>
+      <section id="detail" aria-label="消息详情"></section>
+    </div>
+    <div id="notice" role="status"></div>
+    <footer>
+      <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 8 3v7q0 6-8 10-8-4-8-10V5Z"/><path d="m8 12 3 3 5-6"/></svg>虚构数据 · 不读取聊天、不调用模型、不发送消息</span>
+      <button id="reset" type="button">↺ 重置全部演示</button>
+    </footer>
+  </main>
+</body>
+</html>

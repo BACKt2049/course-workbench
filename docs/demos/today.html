@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="选一项待办，给它安排一段专注时间。完成后，还可以撤销。 北洋工作台互动演示，全部使用虚构数据。">
+  <meta name="referrer" content="no-referrer">
+  <title>今日工作台 · 北洋工作台互动演示</title>
+  <link rel="icon" href="mark.svg">
+  <link rel="stylesheet" href="demo.css">
+  <script defer src="demo.js"></script>
+  <script defer src="today.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <a class="brand" href="index.html"><img src="mark.svg" width="31" height="31" alt="">北洋工作台</a>
+      <nav aria-label="演示场景">
+        <a href="index.html">消息识别</a>
+        <a href="today.html" aria-current="page">今日工作台</a>
+        <a href="handoff.html">AI 交接</a>
+      </nav>
+      <a class="repo" href="https://github.com/BACKt2049/course-workbench">GitHub <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="hero">
+      <span class="kicker"><b>02 / 03</b> 互动演示 · 排期体验示例</span>
+      <h1>把今天的事排进日程</h1>
+      <p>选一项待办，给它安排一段专注时间。完成后，还可以撤销。</p>
+    </div>
+    <noscript>请启用 JavaScript 体验本地模拟交互。</noscript>
+    <div class="desk today">
+      <section id="list" aria-label="今日待办"></section>
+      <section id="detail" aria-label="今日日程"></section>
+    </div>
+    <div id="notice" role="status"></div>
+    <footer>
+      <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 8 3v7q0 6-8 10-8-4-8-10V5Z"/><path d="m8 12 3 3 5-6"/></svg>虚构数据 · 不读取聊天、不调用模型、不发送消息</span>
+      <button id="reset" type="button">↺ 重置全部演示</button>
+    </footer>
+  </main>
+</body>
+</html>
