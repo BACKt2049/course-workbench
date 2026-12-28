@@ -1,0 +1,92 @@
+{
+  "schema": "rsi-benchmark-v1",
+  "version": "1.0.0",
+  "description": "100% synthetic, frozen extraction quality & reliability benchmark for Beiyang Workbench.",
+  "weights": {
+    "dedup_distinct": 20.0,
+    "dedup_match": 15.0,
+    "completion_guard": 15.0,
+    "numbered_gaps": 15.0,
+    "pipeline_e2e": 35.0
+  },
+  "dedup_distinct": [
+    {"id": "dd-01", "left": "完成分布式作业", "right": "完成分布式实验"},
+    {"id": "dd-02", "left": "提交分布式实验报告", "right": "提交分布式实验代码"},
+    {"id": "dd-03", "left": "完成分布式实验", "right": "完成分布式实验报告"},
+    {"id": "dd-04", "left": "报名学术交流讲座", "right": "参加学术交流讲座"},
+    {"id": "dd-05", "left": "[活动通知/可选] 学术交流讲座报名", "right": "学术交流讲座签到"},
+    {"id": "dd-06", "left": "填写暑期实践申请表", "right": "提交暑期实践申请表"},
+    {"id": "dd-07", "left": "复习《高等数学》期末重点", "right": "复习《离散数学》期末重点"},
+    {"id": "dd-08", "left": "高数期末大作业", "right": "线代期末大作业"},
+    {"id": "dd-09", "left": "提交高数第3周实验报告", "right": "提交线代第3周实验报告"},
+    {"id": "dd-10", "left": "提交C/C++实验报告", "right": "提交C实验报告"},
+    {"id": "dd-11", "left": "提交实验一报告", "right": "提交实验二报告"},
+    {"id": "dd-12", "left": "12/18提交实验报告", "right": "12/19提交实验报告"},
+    {"id": "dd-13", "left": "不用提交实验报告", "right": "提交实验报告"}
+  ],
+  "dedup_match": [
+    {"id": "dm-01", "left": "完成分布式作业", "right": "完成分布式作业"},
+    {"id": "dm-02", "left": "提交数据库实验报告", "right": "上交数据库课程实验报告"},
+    {"id": "dm-03", "left": "提交高数作业", "right": "交高数作业"},
+    {"id": "dm-04", "left": "完成分布式作业", "right": "做分布式作业"},
+    {"id": "dm-05", "left": "12/18提交数据库实验报告", "right": "提交12/18数据库实验报告"},
+    {"id": "dm-06", "left": "提交第3周实验报告", "right": "上交第三周实验报告"},
+    {"id": "dm-07", "left": "报名参加学术交流讲座", "right": "[活动通知/可选] 报名学术交流讲座"},
+    {"id": "dm-08", "left": "填写讲座报名表", "right": "请大家填写讲座报名表"},
+    {"id": "dm-09", "left": "提交《TCP/IP》实验报告", "right": "提交 TCP/IP 实验报告"}
+  ],
+  "completion_guard": [
+    {"id": "cg-01", "title": "提交实验报告", "message": "高数作业已经提交了", "expect_conflict": true},
+    {"id": "cg-02", "title": "提交高数作业", "message": "线代作业已经提交了", "expect_conflict": true},
+    {"id": "cg-03", "title": "提交实验一报告", "message": "实验二报告已提交", "expect_conflict": true},
+    {"id": "cg-04", "title": "参加学术交流讲座", "message": "已报名学术交流讲座", "expect_conflict": true},
+    {"id": "cg-05", "title": "提交高数作业", "message": "我把高数作业交了", "expect_conflict": false},
+    {"id": "cg-06", "title": "提交高数作业", "message": "已提交了高数作业", "expect_conflict": false},
+    {"id": "cg-07", "title": "提交实验报告", "message": "已经提交了", "expect_conflict": false},
+    {"id": "cg-08", "title": "提交实验报告", "message": "", "expect_conflict": false}
+  ],
+  "numbered_gaps": [
+    {
+      "id": "ng-01",
+      "text": "请大家分别办理\n1. 填写学术会议回执\n2. 整理调研材料",
+      "tasks": [{"title": "填写学术会议回执", "quote": "填写学术会议回执"}],
+      "expect_missing": ["整理调研材料"]
+    },
+    {
+      "id": "ng-02",
+      "text": "请大家分别办理\n1. 填写学术会议回执\n2. 整理调研材料",
+      "tasks": [
+        {"title": "填写学术会议回执", "quote": "填写学术会议回执"},
+        {"title": "整理调研材料", "quote": "整理调研材料"}
+      ],
+      "expect_missing": []
+    },
+    {
+      "id": "ng-03",
+      "text": "本周任选一项完成：\n1. 提交算法作业\n2. 提交网络报告",
+      "tasks": [],
+      "expect_missing": []
+    },
+    {
+      "id": "ng-04",
+      "text": "版本 1.2 和 2.3 说明请参考 https://example.invalid/doc",
+      "tasks": [],
+      "expect_missing": []
+    },
+    {
+      "id": "ng-05",
+      "text": "今日安排：\n1. 完成实验报告\n2. 已提交课程问卷",
+      "tasks": [],
+      "expect_missing": []
+    }
+  ],
+  "pipeline_e2e": [
+    {"id": "e2e-01-priority-order", "scenario": "priority_order"},
+    {"id": "e2e-02-self-plan-local", "scenario": "self_plan_local"},
+    {"id": "e2e-03-distinct-pair", "scenario": "distinct_pair"},
+    {"id": "e2e-04-partial-repair", "scenario": "partial_repair"},
+    {"id": "e2e-05-failed-repair-recover", "scenario": "failed_repair_recover"},
+    {"id": "e2e-06-noise-rejection", "scenario": "noise_rejection"},
+    {"id": "e2e-07-cross-source-dedup", "scenario": "cross_source_dedup"}
+  ]
+}

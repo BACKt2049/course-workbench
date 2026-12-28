@@ -11,7 +11,7 @@ import re
 import time
 from urllib.parse import urlsplit
 
-from . import ingestion
+from . import ingestion, message_receipts
 from .llm_client import LLMOutputError, llm_error_code, llm_http_status
 from .task_service import digest, encode, now
 from .task_time import DATE_TOKEN, infer_times, source_clock, intent_conflict, resolve
@@ -41,8 +41,10 @@ REJECT = re.compile(
 )
 SIGNAL = re.compile(r"取消|不用了|暂缓|推迟|延后|算了|先停")
 SUPPLEMENT = re.compile(r"补充|追加|另需|改为|改到|延期|延到|延至|更正|新增要求|更新模板")
-VERSION = "task-8"
+VERSION = "task-9"
 MAX_BATCH_ATTEMPTS = 5
+_BLOCKED_HTTP = (401, 402, 403, 429)
+_BLOCKED_CODES = {f"HTTP {status}" for status in _BLOCKED_HTTP}
 MAX_LLM_TASKS_PER_CONVERSATION = 3
 MAX_LLM_TASKS_PER_BATCH = MAX_LLM_TASKS_PER_CONVERSATION
 MAX_RECENT_TITLES_PER_BUCKET = 25
@@ -149,6 +151,10 @@ def _parse_recent_entry(entry: str) -> tuple[str, str]:
 
 
 def _is_duplicate_task(title: str, day: str, seen_records: list[tuple[str, str]], threshold: float = 0.68) -> bool:
+    return _duplicate_title(title, day, seen_records, threshold) is not None
+
+
+def _duplicate_title(title, day, seen_records, threshold=0.68):
     from .auto_todo_worker import _ordinal_tokens, is_fuzzy_duplicate
 
     new_ordinals = _ordinal_tokens(title)
@@ -160,8 +166,8 @@ def _is_duplicate_task(title: str, day: str, seen_records: list[tuple[str, str]]
         if new_ordinals and not _ordinal_tokens(old_title):
             continue
         if is_fuzzy_duplicate(title, [old_title], threshold=threshold):
-            return True
-    return False
+            return old_title
+    return None
 
 
 def _dedup_records(db, provider=None, account_key=None, limit=300) -> list[tuple[str, str]]:
@@ -407,7 +413,7 @@ def delivery_reply(message, own):
     ))
 
 
-def classify(conv):
+def classify(conv, *, included=None):
     from .auto_todo_worker import (
         compact_conversation_for_llm, format_message_role_label, is_ad_or_ignored_conversation, noise_line,
     )
@@ -475,12 +481,18 @@ def classify(conv):
         else:
             ordinary.append(m)
     subset = dict(conv, messages=model_rows(ordinary)[0], policy=policy)
-    keep, prompt = compact_conversation_for_llm(subset)
+    visible = {}
+    keep, prompt = compact_conversation_for_llm(subset, included=visible)
     words = policy["keywords"].split()
     if not keep and any(word in m["text"] for word in words for m in ordinary):
         from .auto_todo_worker import format_conversation_for_completion_check
 
         keep, prompt = True, format_conversation_for_completion_check(subset)
+        visible = {m["event_id"]: m["text"] for m in subset["messages"] if m.get("event_id")}
+    if included is not None:
+        for row, original in zip(subset["messages"], ordinary):
+            if row.get("event_id") in visible:
+                included[original["event_id"]] = visible[row["event_id"]]
     if ordinary:
         reasons.append("命中提炼规则" if keep else "未命中关键词")
     if keep:
@@ -792,7 +804,7 @@ def _candidate(item, by_id):
     )
 
 
-def normalize(raw, messages, reasons=None, *, targets=()):
+def normalize(raw, messages, reasons=None, *, targets=(), skipped=None):
     if not isinstance(raw, list):
         raise ValueError("任务输出必须是数组")
     by_id = {m["event_id"]: m for m in messages}
@@ -811,6 +823,13 @@ def normalize(raw, messages, reasons=None, *, targets=()):
         except (ValueError, OverflowError) as exc:
             if reasons is not None:
                 reasons.append(f"隔离第 {index} 项：{exc}")
+            if skipped is not None:
+                # Do not persist untrusted titles, invalid quotes or cross-batch identifiers.
+                ref = item.get("message_id") if isinstance(item, dict) else None
+                if len(by_id) == 1:
+                    ref = next(iter(by_id))
+                skipped.append(dict(code="invalid", event_id=ref if isinstance(ref, str) and ref in by_id else None,
+                                    title=f"模型返回的第 {index} 项"))
     return out
 
 
@@ -979,7 +998,66 @@ def rule_items(messages, *, self_list=False, allow_header=False):
         )
 
 
-def extract(conv, settings, invoke, check, existing):
+def _skipped(task, code):
+    eid, fragment = task["evidence"][0]
+    item = dict(event_id=eid, code=code, title=task["title"])
+    if code in ("similar", "capped") and len(task["evidence"]) == 1:
+        item["fragment"] = fragment
+    return item
+
+
+def _fill_gaps(conv, messages, normalized, invoke, skipped, reasons):
+    """One optional follow-up for missing numbered units, never for free-form guesses."""
+    from .action_units import missing_units
+    from .auto_todo_worker import format_conversation_for_completion_check
+
+    gaps = missing_units(messages, normalized)
+    if not gaps:
+        return None
+    answered = {task["evidence"][0][0] for task in normalized if "supplement_id" not in task}
+    subset = [(m, text) for m, text in gaps if m["event_id"] in answered][:MAX_LLM_TASKS_PER_BATCH]
+    result = None
+    if subset and invoke:
+        # Isolate each numbered action with a request-local id. Neither a guessed
+        # quote nor a second answer about a successful item can create a task.
+        rows = [dict(m, text=text, event_id=f"u{i}") for i, (m, text) in enumerate(subset, 1)]
+        policy = conv["policy"]
+        prompt = (f"内容模式 {policy['mode']}。用户规则 {policy['prompt']}\n"
+                  "仅核对以下未覆盖的编号项。逐项判断是否需要我行动，标题逐字摘录对应动作，"
+                  "不可改写动作或补充已有任务，不能确定就省略。\n"
+                  + format_conversation_for_completion_check(dict(conv, messages=rows)))
+        try:
+            raw = invoke(prompt)
+            if raw is not None:
+                result = "ok"
+        except Exception as exc:
+            # Keep the successful initial answer even when the optional follow-up fails.
+            reasons.append("编号项补查失败，已保留原结果")
+            result = llm_error_code(exc)
+            raw = []
+        if isinstance(raw, list):
+            targets = {row["event_id"]: pair for row, pair in zip(rows, subset)}
+            for task in normalize(raw[:len(rows)], rows):
+                (ref, _), *extra = task["evidence"]
+                msg, unit = targets[ref]
+                if extra or task["title"] != unit or (msg, unit) not in gaps:
+                    continue
+                # The line may rely on a shared heading or deadline. Always ask
+                # for confirmation and infer dates from the original unit only.
+                item = _candidate(dict(title=unit, quote=unit, message_id=msg["event_id"]),
+                                  {msg["event_id"]: msg})
+                item["decision"] = "candidate"
+                normalized.append(item)
+                gaps.remove((msg, unit))
+                reasons.append("编号项已补齐，待确认")
+    for msg, unit in gaps:
+        skipped.append(dict(event_id=msg["event_id"], title=unit, fragment=unit, code="gap"))
+    if gaps:
+        reasons.append(f"有 {len(gaps)} 个编号项需核对")
+    return result
+
+
+def extract(conv, settings, invoke, check, existing, *, repair=None):
     from .auto_todo_worker import (
         COMPLETION_SIGNAL_RE,
         format_conversation_for_completion_check,
@@ -989,7 +1067,9 @@ def extract(conv, settings, invoke, check, existing):
     conv = dict(
         conv, messages=[dict(m, t=source_clock(m["t"], conv["policy"]["timezone"])) for m in conv["messages"]]
     )
-    items, ordinary, prompt, reasons = classify(conv)
+    included, skipped = {}, []
+    items, ordinary, prompt, reasons = classify(conv, included=included)
+    repair_result = None
     self_checklist_count = len(items)
     seen_records = [_parse_recent_entry(entry) for entry in conv.get("recent_titles", ())]
     resolutions = []
@@ -1063,7 +1143,12 @@ def extract(conv, settings, invoke, check, existing):
                     and not item.keys() & {"message_id", "message_ids", "quote"} else item
                     for item in raw
                 ]
-            normalized = normalize(raw, ordinary, reasons, targets=targets)
+            visible = [dict(m, text=included[m["event_id"]]) for m in ordinary if m["event_id"] in included]
+            normalized = normalize(raw, visible, reasons, targets=targets, skipped=skipped)
+            if conv.get("provider") == "wechat" and not settings.get("legacy_extractor"):
+                # Never treat a list cut at the formatter boundary as complete.
+                intact = [m for m in ordinary if m["text"].strip() == included.get(m["event_id"])]
+                repair_result = _fill_gaps(conv, intact, normalized, repair, skipped, reasons)
             # One message can also request unrelated work. Suppress only duplicate titles.
             supplemented = {(t["evidence"][0][0], title) for t in normalized if "supplement_id" in t
                             for title in (t["title"], targets[t["supplement_id"]])}
@@ -1074,15 +1159,20 @@ def extract(conv, settings, invoke, check, existing):
                     items.append(t)
                     continue
                 if (t["evidence"][0][0], t["title"]) in supplemented:
+                    skipped.append(_skipped(t, "merged"))
                     continue
                 if _is_low_signal_title(t["title"]):
+                    skipped.append(_skipped(t, "weak"))
                     reasons.append("过滤低信号碎片")
                     continue
                 day = _task_day(t)
-                if _is_duplicate_task(t["title"], day, seen_records):
+                match = _duplicate_title(t["title"], day, seen_records)
+                if match is not None:
+                    skipped.append(_skipped(t, "same" if match == t["title"] else "similar"))
                     reasons.append("模糊去重跳过")
                     continue
                 if llm_new_count >= batch_cap and not conv.get("protect_recent"):
+                    skipped.append(_skipped(t, "capped"))
                     if not capped_logged:
                         reasons.append(f"单会话提炼超出上限，保留前 {MAX_LLM_TASKS_PER_CONVERSATION} 项")
                         capped_logged = True
@@ -1094,7 +1184,8 @@ def extract(conv, settings, invoke, check, existing):
                 reasons.append("模型未返回待办")
             retry = bool(raw and not normalized)
     signals = [m for m in ordinary if COMPLETION_SIGNAL_RE.search(m["text"]) or SIGNAL.search(m["text"])]
-    if signals and existing and check:
+    blocked = repair_result in _BLOCKED_CODES
+    if signals and existing and check and not blocked:
         model_allowed(conv["policy"], settings)
         answers = check(format_conversation_for_completion_check(dict(conv, messages=ordinary)), existing)
         for item in _validate_completion_items(answers, existing):
@@ -1114,11 +1205,24 @@ def extract(conv, settings, invoke, check, existing):
             item["action"] = status_action({**item, "reason": item["reason"] + " " + m["text"]})
             if not item["action"]:
                 continue
-            if item["action"] == "complete" and not m["is_self"] and conv.get("is_group"):
-                continue
+            if item["action"] == "complete":
+                from .auto_todo_worker import task_target_conflict
+
+                if not m["is_self"] and conv.get("is_group"):
+                    continue
+                target = next((t.get("title", "") for t in existing if t["id"] == item["id"]), "")
+                if re.search(r"[?？]|还没|并未|尚未|没有|未完成|未提交|不确定|是否|如果|失败", m["text"]):
+                    skipped.append(dict(code="uncertain", title="完成判断", event_id=m["event_id"]))
+                    continue
+                if task_target_conflict(target, m["text"]):
+                    skipped.append(dict(code="conflict", title="完成判断", event_id=m["event_id"]))
+                    continue
             resolutions.append(item)
     return dict(
         tasks=items,
+        skipped=skipped,
+        sent_ids=list(included) if model_used else [],
+        repair_result=repair_result,
         resolutions=resolutions,
         reasons=reasons,
         model_used=model_used,
@@ -1211,6 +1315,39 @@ def _supplement(service, db, sid, fields, refs):
             changes["detail"] = amended
     service.update(db, task, "model", "supplement", changes,
                    {"event_ids": [eid for eid, _ in refs], "files": added})
+    return task.id
+
+
+def create_from_evidence(service, db, conv, fields, refs):
+    from .message_info import link_files
+
+    sid = conv["source_id"]
+    identity = digest([sorted(refs), fields["title"]])
+    key = (conv["provider"], conv["account_key"], conv["talker"], "message", identity)
+    if refs:
+        sender = db.execute(
+            "SELECT sender,is_self,body FROM source_events WHERE event_id=? AND source_id=?",
+            (refs[0][0], sid),
+        ).fetchone()
+        if sender:
+            fields["initiator"] = "自己" if sender["is_self"] else sender["sender"]
+            if not sender["is_self"] and re.search(r"提交|交付|上交|发给我|发到群", sender["body"]):
+                fields["requires_delivery"] = True
+    task, created = service.create(
+        db=db,
+        actor="extract",
+        source=key,
+        source_platform=conv["provider"],
+        source_title=conv["name"],
+        source_bundle_id=(
+            sid if conv["provider"] == "wechat" else f"{conv['provider']}:{conv['talker']}"
+        ),
+        timezone=conv["policy"]["timezone"],
+        **fields,
+    )
+    bind(db, task, refs, sid)
+    link_files(db, task.task_uuid)
+    return task, created
 
 
 def apply(store, conv, output, batch_id, limit, *, counts=None):
@@ -1234,12 +1371,14 @@ def apply(store, conv, output, batch_id, limit, *, counts=None):
         stop = min(start + limit, len(output["tasks"]))
         checklist_count = int(output.get("self_checklist_count") or 0)
         seen_records = _dedup_records(db, conv["provider"], conv["account_key"])
+        outcomes = output.setdefault("outcomes", {})
         for idx in range(start, stop):
             raw = output["tasks"][idx]
             fields = dict(raw)
             refs = fields.pop("evidence")
             if "supplement_id" in fields:
-                _supplement(service, db, sid, fields, refs)
+                target = _supplement(service, db, sid, fields, refs)
+                outcomes[str(idx)] = dict(code="updated" if target else "unchanged", task_id=target)
                 continue
             is_self_checklist = idx < checklist_count
             day = _task_day(fields)
@@ -1254,13 +1393,17 @@ def apply(store, conv, output, batch_id, limit, *, counts=None):
                 ).fetchall()
                 if len(matches) == 1:
                     output.setdefault("manual_matches", {})[str(idx)] = matches[0][0]
+                    outcomes[str(idx)] = dict(code="manual", task_id=matches[0][0])
                     continue
                 if matches:
                     fields["decision"] = "candidate"
             if not is_self_checklist:
                 if _is_low_signal_title(fields["title"]):
+                    outcomes[str(idx)] = dict(code="weak")
                     continue
-                if _is_duplicate_task(fields["title"], day, seen_records):
+                match = _duplicate_title(fields["title"], day, seen_records)
+                if match is not None:
+                    outcomes[str(idx)] = dict(code="same" if match == fields["title"] else "similar")
                     continue
                 if cycle_budget is not None and non_checklist_created >= cycle_budget:
                     if conv.get("protect_recent") or output.get("defer_excess"):
@@ -1269,34 +1412,11 @@ def apply(store, conv, output, batch_id, limit, *, counts=None):
                         if counts is not None:
                             counts["capped"] = True
                         break
+                    outcomes[str(idx)] = dict(code="capped")
                     continue
-            identity = digest([sorted(refs), fields["title"]])
-            key = (conv["provider"], conv["account_key"], conv["talker"], "message", identity)
-            if refs:
-                sender = db.execute(
-                    "SELECT sender,is_self,body FROM source_events WHERE event_id=? AND source_id=?",
-                    (refs[0][0], sid),
-                ).fetchone()
-                if sender:
-                    fields["initiator"] = "自己" if sender["is_self"] else sender["sender"]
-                    if not sender["is_self"] and re.search(r"提交|交付|上交|发给我|发到群", sender["body"]):
-                        fields["requires_delivery"] = True
-            task, created = service.create(
-                db=db,
-                actor="extract",
-                source=key,
-                source_platform=conv["provider"],
-                source_title=conv["name"],
-                source_bundle_id=(
-                    sid if conv["provider"] == "wechat" else f"{conv['provider']}:{conv['talker']}"
-                ),
-                timezone=conv["policy"]["timezone"],
-                **fields,
-            )
-            bind(db, task, refs, sid)
-            from .message_info import link_files
-
-            link_files(db, task.task_uuid)
+            task, created = create_from_evidence(service, db, conv, fields, refs)
+            outcomes[str(idx)] = dict(code="linked" if not created else
+                                      "candidate" if task.decision == "candidate" else "created", task_id=task.id)
             if created:
                 added.append(asdict(task))
                 seen_records.append((task.title, _task_day(asdict(task))))
@@ -1318,8 +1438,12 @@ def apply(store, conv, output, batch_id, limit, *, counts=None):
         observe(service, db, sid, [m["event_id"] for m in conv["messages"]])
         for item in output["resolutions"]:
             updated = resolve_status(service, db, item, sid)
+            item["applied"] = bool(updated)
             if updated:
                 resolved.append(dict(item, status=updated.status))
+        output["review_counts"] = message_receipts.review_counts(output)
+        if counts is not None:
+            counts["review_count"] = sum(output["review_counts"].values())
         db.execute(
             "UPDATE extraction_runs SET state='done',output=?,updated_at=? WHERE batch_id=?",
             (encode(output), now(), batch_id),
@@ -1364,7 +1488,7 @@ def _split_unapplied(db, batch, sid, messages):
     return children
 
 
-def process(store, conv, settings, invoke, check, existing, *, budget=None, stats=None):
+def process(store, conv, settings, invoke, check, existing, *, budget=None, stats=None, can_repair=None):
     allow_split = stats is not None and len(conv["messages"]) > 1
     if stats is None:
         stats = {}
@@ -1424,7 +1548,23 @@ def process(store, conv, settings, invoke, check, existing, *, budget=None, stat
             output = cached
             used = False
         else:
-            output = extract(conv, settings, invoke, check, existing)
+            def repair(prompt):
+                # A policy or account change while waiting for the first answer
+                # cancels the extra request. Preview never uses this path.
+                from .providers import source_allowed
+
+                if can_repair and not can_repair():
+                    return None
+                with store._connect() as db:
+                    db.execute("BEGIN")
+                    if not source_allowed(db, sid) or not db.execute(
+                        "SELECT 1 FROM sources WHERE source_id=? AND revision=?", (sid, conv["revision"])
+                    ).fetchone():
+                        raise PermissionError()
+                return invoke(prompt)
+
+            output = extract(conv, settings, invoke, check, existing, repair=repair)
+            stats["repair_result"] = output.get("repair_result")
             if conv.get("protect_recent"):
                 # A receipt may outlive the rolling window while waiting for another patrol.
                 output["defer_excess"] = True
@@ -1458,6 +1598,7 @@ def process(store, conv, settings, invoke, check, existing, *, budget=None, stat
             stats["remaining"] = remaining
             if not remaining or counts.get("capped"):
                 break
+        stats["review_count"] = counts.get("review_count", 0)
         stats["capped"] = counts.get("capped", False)
         stats["non_checklist_added"] = counts.get("non_checklist_added", 0)
         return added, resolved, used
@@ -1708,7 +1849,7 @@ def run_queue(
         else:
             lanes[_HISTORY].append(source_batches(conv, None))
     conv_llm_added = defaultdict(int)
-    scheduled = 0
+    scheduled = review_count = 0
     while any(lanes) and processed < budget:
         lane = _next_lane(lanes, scheduled)
         active = lanes[lane]
@@ -1745,6 +1886,8 @@ def run_queue(
                 existing,
                 budget=1,
                 stats=stats,
+                can_repair=lambda: (not callable(cancel_check) or not cancel_check())
+                and (max_seconds is None or time.monotonic() - started < max_seconds),
             )
             if stats.get("children"):
                 blocks.extendleft(reversed(stats["children"]))
@@ -1758,8 +1901,15 @@ def run_queue(
             conv_llm_added[conv["source_id"]] += stats.get("non_checklist_added", 0)
             added.extend(created)
             resolved.extend(changed)
-            sent += int(used)
+            repair_result = stats.get("repair_result")
+            sent += int(used) + int(bool(repair_result))
+            review_count += stats.get("review_count", 0)
             completed_sources.add(conv["source_id"])
+            if repair_result and repair_result != "ok":
+                errors.append({"source_id": sid, "error": repair_result})
+                if recent_first and repair_result in _BLOCKED_CODES:
+                    model_blocked = True
+                    break
             if not used and not created and not changed:
                 filtered += len(msgs)
             existing.extend(t for t in created if t["decision"] == "accepted")
@@ -1787,7 +1937,7 @@ def run_queue(
                     if db.execute("SELECT 1 FROM sources WHERE source_id=? AND revision=?",
                                   (conv["source_id"], conv["revision"])).fetchone():
                         observe(store.service, db, conv["source_id"], replies)
-            if recent_first and llm_http_status(exc) in (401, 402, 403, 429):
+            if recent_first and llm_http_status(exc) in _BLOCKED_HTTP:
                 # Local plans run first. Stop spending requests on a blocked backend
                 # for the rest of this patrol, leaving every unclaimed batch intact.
                 model_blocked = True
@@ -1841,6 +1991,7 @@ def run_queue(
         dead_letter_count=dead_letters,
         llm_errors=errors,
         candidates_sent_to_llm=sent,
+        review_count=review_count,
         processed_batches=processed,
         remaining_items=remaining_items,
         filtered_count=filtered,

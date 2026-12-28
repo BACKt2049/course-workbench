@@ -115,6 +115,9 @@ def configure(db, sid, policy, revision, *, internal=False):
         )
     if effective["collection"] == "excluded":
         hold(db, sid)
+    if not internal:
+        from .agent_work import retire_stale
+        retire_stale(db)
     expire(db, sid, effective)
     return {"revision": revision + 1, "policy": effective}
 

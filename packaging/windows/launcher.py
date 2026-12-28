@@ -29,6 +29,7 @@ _CLI_FLAGS = frozenset({
     "--course-import",
     "--web",
     "--task-mcp",
+    "--agent-skill",
     "--pair",
     "--devices",
     "--revoke",
@@ -183,7 +184,10 @@ def main():
             os.chdir(root)
     except (OSError, ValueError) as exc:
         message = str(exc) if isinstance(exc, ValueError) else "个人数据目录不可用。请检查磁盘和访问权限。"
-        ctypes.windll.user32.MessageBoxW(None, message, "北洋工作台", 0x10)
+        if _is_gui_launch(raw_argv):
+            ctypes.windll.user32.MessageBoxW(None, message, "北洋工作台", 0x10)
+        elif sys.stderr is not None:
+            print(message, file=sys.stderr)
         return 1
 
     acquired, guard = acquire_single_instance(argv=raw_argv, env=os.environ)

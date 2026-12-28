@@ -123,6 +123,100 @@ def today_group(t):
     return "今天计划" if t.scheduled_date == day else ""
 
 
+# A link or merge can copy evidence or move bindings between both records.
+# Splits and exam reviews inherit restrictions only from parent to child.
+# Use UNION for the recursive walk so cycles visit each task only once.
+_SOURCE_GRAPH = """
+    WITH RECURSIVE relations(child, parent, op) AS (
+        SELECT task_id, json_extract(changes, '$.other'), operation FROM task_events
+        WHERE operation IN ('link','merge','split_from')
+    ), edges(src, dst) AS (
+        SELECT parent, child FROM relations
+        UNION ALL SELECT child, parent FROM relations WHERE op IN ('link','merge')
+        UNION ALL SELECT exam, review FROM exam_reviews
+    ), bindings(task, source_id) AS (
+        SELECT a.task_id, s.source_id FROM task_sources a JOIN sources s
+          ON s.provider=a.provider AND s.account_key=a.account_key AND s.talker=a.conversation
+        UNION ALL
+        SELECT e.task_id, m.source_id FROM evidence e JOIN source_events m USING(event_id)
+    )
+"""
+
+
+def local_only_task_ids(db):
+    """Propagate local-only restrictions across the task graph for batch reads."""
+    rows = db.execute(_SOURCE_GRAPH + """, locked(id) AS (
+            SELECT task FROM bindings JOIN sources USING(source_id) WHERE CASE
+                WHEN policy IS NULL OR NOT json_valid(policy) THEN 1
+                WHEN json_type(policy) != 'object' THEN 1
+                WHEN json_type(policy, '$.model') IS NULL THEN 0
+                ELSE json_extract(policy, '$.model') IS NOT 'configured' END
+            UNION SELECT dst FROM edges JOIN locked ON src=locked.id
+        )
+        SELECT id FROM locked WHERE id IS NOT NULL
+    """)
+    return {row[0] for row in rows}
+
+
+def agent_restricted_tasks(db):
+    """Batch equivalent of the external handoff policy gate, including revocations."""
+    from .ingestion import validate_policy
+    from .providers import allowed_sources
+
+    candidates = set()
+    for sid, raw in db.execute("SELECT source_id, policy FROM sources"):
+        try:
+            policy = json.loads(raw)
+            if isinstance(policy, dict) and validate_policy(policy)["model"] == "configured":
+                candidates.add(sid)
+        except (ValueError, TypeError, RecursionError):
+            # A malformed source cannot grant access.
+            candidates.discard(sid)
+    allowed = allowed_sources(db, candidates)
+    rows = db.execute(_SOURCE_GRAPH + """, blocked(id) AS (
+            SELECT task FROM bindings WHERE source_id NOT IN (SELECT value FROM json_each(?))
+            UNION SELECT dst FROM edges JOIN blocked ON src=blocked.id
+        ) SELECT id FROM blocked""", (encode(sorted(allowed)),))
+    return {row[0] for row in rows}
+
+
+_INHERITED_SOURCES = _SOURCE_GRAPH + """, ancestors(id) AS (
+            SELECT ? UNION SELECT src FROM edges JOIN ancestors ON dst=ancestors.id
+        )
+        SELECT source_id, policy, revision FROM sources WHERE source_id IN
+            (SELECT source_id FROM bindings WHERE task IN ancestors) ORDER BY source_id
+    """
+
+
+def source_revision_digest(db, task_uuid):
+    """Bind the claim to the source versions, even on an older installed desktop."""
+    return digest([(sid, rev) for sid, _, rev in db.execute(_INHERITED_SOURCES, (task_uuid,))])
+
+
+def inherited_policies(db, task_uuid):
+    """Look upstream for restrictions only. Never grant access to inherited evidence."""
+    from .ingestion import validate_policy
+
+    rows = db.execute(_INHERITED_SOURCES, (task_uuid,))
+    policies = {}
+    for sid, raw, _ in rows:
+        try:
+            policy = json.loads(raw)
+            if not isinstance(policy, dict):
+                raise ValueError("无效来源策略")
+            policies[sid] = validate_policy(policy)
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise PermissionError("来源规则不可用，请先核对设置") from exc
+    return policies
+
+
+def private_text(value):
+    return re.search(
+        r"(?i)(?:[a-z]:[\\/]|\\\\|/(?:home|users|mnt|var|tmp|opt|private|storage|data|etc|root)/|file://|data:image/|sk-[\w-]{12,}|Bearer\s+|(?:token|api_key|secret)\s*=)",
+        value,
+    )
+
+
 def public_task(task):
     row = asdict(task) if not isinstance(task, dict) else task
     out = {key: row[key] for key in PUBLIC}
@@ -132,10 +226,7 @@ def public_task(task):
     if out["delivery_status"] == "pending" and out["status"] == "done":
         out["status"] = "doing"
     for k, value in out.items():
-        if isinstance(value, str) and re.search(
-            r"(?i)(?:[a-z]:[\\/]|\\\\|/(?:home|users|mnt|var|tmp|opt|private|storage|data|etc|root)/|file://|data:image/|sk-[\w-]{12,}|Bearer\s+|(?:token|api_key|secret)=)",
-            value,
-        ):
+        if isinstance(value, str) and private_text(value):
             out[k] = "（仅本机显示）"
     return out
 
@@ -186,7 +277,7 @@ class TaskService:
             conn.execute("BEGIN IMMEDIATE")
             yield conn
 
-    def command(self, key, payload, execute):
+    def command(self, key, payload, execute, *, on_replay=None):
         if not isinstance(key, str) or not key.strip() or len(key) > 200:
             raise ValueError("需要 Idempotency-Key")
         with self.transaction() as db:
@@ -195,7 +286,8 @@ class TaskService:
             if cached:
                 if cached[0] != fingerprint:
                     raise Conflict()
-                return json.loads(cached[1])
+                receipt = json.loads(cached[1])
+                return on_replay(db, receipt) if on_replay else receipt
             result = execute(db)
             db.execute("INSERT INTO commands VALUES (?,?,?)", (key, fingerprint, encode(result)))
             return result
@@ -367,6 +459,10 @@ class TaskService:
         )
         if not result.rowcount:
             raise Conflict(cls.get_in(db, task.id))
+        # A new input revision always takes precedence over a cooperative worker.
+        db.execute("""UPDATE action_runs SET status='cancelled', updated_at=?, error='任务版本已变化，已停止协作'
+                      WHERE task_id=? AND action='agent_claim' AND status='running'""",
+                   (now(), task.task_uuid))
         updated = cls.get_in(db, task.id)
         cls.record(db, updated, actor, operation, {"before": before, "after": changes, **(context or {})})
         if {"deadline", "starts_at", "scheduled_date", "timezone", "title", "time_raw", "due_precision",
@@ -546,6 +642,9 @@ class TaskService:
                                    ORDER BY kind LIMIT 1""", (task.task_uuid, reminder_time(task)))
                 return [dict(row) for row in rows]
             result = [dict(r) for r in db.execute(queries[section], (task.task_uuid,))]
+            if section == "runs":
+                from .agent_work import visible_run
+                return [visible_run(db, r, task.revision) for r in result]
             if section == "suggestions":
                 from .task_time import intent_conflict
                 result = [r for r in result if not intent_conflict(task.title, r["title"])]

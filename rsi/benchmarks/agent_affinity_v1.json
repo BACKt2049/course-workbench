@@ -1,0 +1,48 @@
+{
+  "schema": "rsi-benchmark-v1",
+  "version": "1.0.0",
+  "description": "Synthetic task lifecycle, handoff, channel permissions and takeover. No client data or model calls.",
+  "weights": {
+    "active_and_group_accuracy": 20,
+    "ownership_state_machine": 25,
+    "surface_affordance_alignment": 25,
+    "security_and_takeover_invariants": 30
+  },
+  "states": [
+    {"id": "todo", "group": "undated", "owner": "human", "actions": "work"},
+    {"id": "doing", "group": "today", "owner": "human", "actions": "work"},
+    {"id": "overdue", "group": "overdue", "owner": "human", "actions": "work"},
+    {"id": "scheduled", "group": "today", "owner": "human", "actions": "work"},
+    {"id": "future", "group": "upcoming", "owner": "human", "actions": "work"},
+    {"id": "candidate", "group": "today", "owner": "human_review", "reason": "candidate_approval", "actions": "approve"},
+    {"id": "review_with_run", "group": "today", "owner": "human_review", "reason": "artifact_review", "actions": "review"},
+    {"id": "desktop_waiting", "group": "undated", "owner": "handoff_waiting", "reason": "desktop_handoff_prepared", "run": "waiting", "actions": "work"},
+    {"id": "cli_waiting", "group": "undated", "owner": "human", "actions": "work"},
+    {"id": "queued_then_desktop", "group": "undated", "owner": "agent_running", "run": "queued", "actions": "restricted"},
+    {"id": "running", "group": "undated", "owner": "agent_running", "run": "running", "actions": "restricted"},
+    {"id": "private", "group": "undated", "owner": "human", "actions": "restricted"},
+    {"id": "pending", "group": "today", "owner": "human_delivery", "actions": "deliver"},
+    {"id": "delivery_conflict", "group": "overdue", "owner": "human_delivery", "actions": "restore"},
+    {"id": "finished", "owner": "done", "actions": "restore"},
+    {"id": "cancelled", "owner": "done", "actions": "restore"},
+    {"id": "ignored", "owner": "done", "actions": "restore"}
+  ],
+  "actions": {
+    "work": {"mcp": ["snooze"], "http_remote": ["complete", "snooze", "edit", "cancel"], "http_local": ["complete", "snooze", "edit", "cancel", "handoff"]},
+    "restricted": {"mcp": ["snooze"], "http_remote": ["complete", "snooze", "edit", "cancel"], "http_local": ["complete", "snooze", "edit", "cancel"]},
+    "approve": {"mcp": [], "http_remote": ["accept", "ignore", "edit"], "http_local": ["accept", "ignore", "edit"]},
+    "review": {"mcp": ["snooze"], "http_remote": ["edit"], "http_local": ["review_artifact", "edit"]},
+    "deliver": {"mcp": ["snooze"], "http_remote": ["restore"], "http_local": ["confirm_delivery", "restore"]},
+    "restore": {"mcp": [], "http_remote": ["restore"], "http_local": ["restore"]}
+  },
+  "mcp_tools": ["agent_skill", "snapshot", "tasks", "context", "propose_task", "snooze"],
+  "invalid_refs": ["", "@T", "@T0", "@T-1", "3/../4", "not-a-uuid"],
+  "forbidden_proposal_fields": {
+    "decision": "accepted",
+    "status": "done",
+    "submission_status": "submitted",
+    "delivery_status": "confirmed",
+    "expected_revision": 1,
+    "source_platform": "manual"
+  }
+}

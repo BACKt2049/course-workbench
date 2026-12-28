@@ -424,7 +424,7 @@ def noise_line(raw):
     )
 
 
-def compact_conversation_for_llm(conv: dict[str, Any]) -> tuple[bool, str]:
+def compact_conversation_for_llm(conv: dict[str, Any], *, included=None) -> tuple[bool, str]:
     """Deterministically pre-filter a conversation and format a compact digest for small LLMs.
 
     Returns (should_send_to_llm, formatted_text).
@@ -444,6 +444,7 @@ def compact_conversation_for_llm(conv: dict[str, Any]) -> tuple[bool, str]:
     non_hw_msgs = [m for m in msgs if m not in hw_msgs]
 
     lines: list[str] = []
+    visible = []
     has_strong_signal = False
 
     if is_group and len(hw_msgs) >= 3 and not any(
@@ -487,6 +488,7 @@ def compact_conversation_for_llm(conv: dict[str, Any]) -> tuple[bool, str]:
 
         ref = f"[message_id={m['event_id']}] " if m.get('event_id') else ""
         ts = str(m.get("t") or "").strip()
+        visible.append((len(lines), m.get("event_id"), raw[:MAX_COMPACT_MSG_CHARS]))
         lines.append(f"{ref}[{ts}] {role_label}: {clipped}")
         if m.get("accepted_reply"):
             lines.append(f"[我]（仅供理解上一条）: {m['accepted_reply']}")
@@ -496,6 +498,9 @@ def compact_conversation_for_llm(conv: dict[str, Any]) -> tuple[bool, str]:
 
     if not has_strong_signal and not has_explicit_self_checklist:
         return False, ""
+    if included is not None:
+        # Track formatter positions, not marker text inside the message.
+        included.update((ref, text) for i, ref, text in visible if ref and i >= len(lines) - 40)
     body = "\n".join(lines[-40:])
     conv_type = "群聊" if is_group else "私聊"
     header = f"会话名称：{name}（{conv_type}）\n最新消息（已按真实发件人标明 [我] 与 [对方: ...]）："
@@ -839,7 +844,8 @@ def call_openai_compatible_check_completions(
 
 def _normalize_ordinal_num(token: str) -> str:
     if token.isdigit():
-        return str(int(token))
+        # A pasted numeric identifier may exceed Python's whole-integer conversion limit.
+        return "".join(str(int(digit)) for digit in token).lstrip("0") or "0"
     if token in _CN_DIGIT_MAP:
         return str(_CN_DIGIT_MAP[token])
     if token == "十":
@@ -862,32 +868,65 @@ def _ordinal_tokens(text: str) -> list[tuple[str, str]]:
     return tokens
 
 
+_TITLE_SEPARATORS = re.compile(r"[\s《》【】\[\]()（）:：,，。！？!?·\-_]+")
+_TASK_STEP = re.compile(
+    r"(?P<register>报名(?!表|单)(?:参加)?)|(?P<attend>参加|出席|参会)|(?P<check_in>签到|打卡)|"
+    r"(?P<submit>提交|上交|上传|递交)|(?P<fill>填写|填报)|(?P<write>撰写|编写)|(?P<prepare>整理|准备)|"
+    r"(?P<preview>预习)|(?P<review>复习)|(?P<download>下载)|(?P<print>打印)"
+)
+_TASK_OBJECT = re.compile(
+    r"作业|实验(?!室)|报告|论文|代码|课件|练习|试卷|问卷|申请表|报名表|周报|月报|日报|ppt|讲座|分享会"
+)
+
+
+def _task_distinctions(title: str):
+    from .task_time import DATE_TOKEN
+
+    compact = re.sub(r"\s+", "", _OPTIONAL_TITLE_PREFIX_RE.sub("", title.strip()).lower())
+    courses = set(re.findall(r"《([^《》]+)》", compact))
+    clean = _TITLE_SEPARATORS.sub("", DATE_TOKEN.sub("", compact))
+    step = _TASK_STEP.search(clean)
+    objects = list(_TASK_OBJECT.finditer(clean))
+    subject = ""
+    if objects:
+        # 提交高数作业, 高数作业已提交 and 我把高数作业交了 share the same subject.
+        prefix = clean[:objects[0].start()]
+        action = _TASK_STEP.search(prefix) or re.search(r"完成|(?:^|请|按时|尽快|记得|前)[交做](?!流|通|互|叉)", prefix)
+        subject = prefix[action.end():] if action else prefix.rsplit("把", 1)[-1]
+        subject = _ORDINAL_PREFIX_RE.sub("", subject).removeprefix("了")
+        subject = subject.removesuffix("的").removesuffix("课程").removesuffix("课")
+    # In 实验报告 and 实验代码 the last noun identifies the deliverable.
+    return courses, step and step.lastgroup, objects and objects[-1].group(), subject, _ordinal_tokens(title)
+
+
+def task_target_conflict(left: str, right: str) -> bool:
+    """Veto weak matches on explicit differences. Missing attributes never establish identity."""
+    return any(a and b and a != b for a, b in zip(_task_distinctions(left), _task_distinctions(right)))
+
+
 def is_fuzzy_duplicate(title: str, existing_titles: Iterable[str], threshold: float = 0.68) -> bool:
     if not isinstance(title, str) or not title.strip():
         return False
     stripped = _OPTIONAL_TITLE_PREFIX_RE.sub("", title.strip())
-    clean = re.sub(r"[\s《》【】\[\]()（）:：,，。！？!?·\-_]+", "", stripped.lower())
+    clean = _TITLE_SEPARATORS.sub("", stripped.lower())
     from .task_time import intent_conflict
     if not clean:
         return False
-    title_ordinals = _ordinal_tokens(stripped)
     for old in existing_titles:
         if not isinstance(old, str) or not old.strip():
             continue
         old_stripped = _OPTIONAL_TITLE_PREFIX_RE.sub("", old.strip())
-        old_clean = re.sub(r"[\s《》【】\[\]()（）:：,，。！？!?·\-_]+", "", old_stripped.lower())
+        old_clean = _TITLE_SEPARATORS.sub("", old_stripped.lower())
         if not old_clean or intent_conflict(title, old):
             continue
-        if title_ordinals:
-            old_ordinals = _ordinal_tokens(old_stripped)
-            if old_ordinals and title_ordinals != old_ordinals:
-                continue
+        if stripped == old_stripped:
+            return True
         if min(len(clean), len(old_clean)) < 4 and clean != old_clean:
             continue
-        if clean in old_clean or old_clean in clean:
-            return True
-        if difflib.SequenceMatcher(None, clean, old_clean).ratio() >= threshold:
-            return True
+        if (clean in old_clean or old_clean in clean
+                or difflib.SequenceMatcher(None, clean, old_clean).ratio() >= threshold):
+            if not task_target_conflict(stripped, old_stripped):
+                return True
     return False
 
 

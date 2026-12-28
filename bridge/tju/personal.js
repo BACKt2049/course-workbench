@@ -675,6 +675,75 @@ const personal = (() => {
       ${t.notes?`<p>验收标准　${esc(t.notes)}</p>`:""}
       ${t.deadline?`<p>截止　${esc(t.deadline)}</p>`:""}`;
   }
+  // The note is a visible, revision-specific marker. Only the dedicated local
+  // PATCH receipt authorizes a draft. Typing or importing the marker cannot.
+  const aiMarker=/(?:^|\r?\n)【交给 AI · v([1-9]\d*)】$/u;
+  function bindDelegation(t,locked,flush){
+    const box=$("aiDelegation"), progress=$("progress"), ticket=detailRequest;
+    const current=()=>ticket===detailRequest&&box.isConnected&&$("drawer").open;
+    const eligible=()=>!locked&&t.status==="todo"&&t.decision==="accepted"&&
+      ["none","required"].includes(t.delivery_status)&&!["submitted","graded"].includes(t.submission_status)&&
+      (!t.defer_reason||Date.parse((t.deferred_until||"").replace(" ","T"))<=Date.now());
+    const activeRun=r=>["queued","running"].includes(r.status)||(r.action==="desktop"&&r.status==="waiting");
+    let saving=false;
+    function render(){
+      if(!current()||saving||!progress.dataset.signature)return;
+      // Reuse the drawer's existing response when a run starts or ends.
+      const [stale,runs]=JSON.parse(progress.dataset.signature);
+      const marker=aiMarker.exec((t.notes||"").trim());
+      const attempt=runs.find(r=>r.agent==="beiyang_auto"&&r.input_revision===t.revision);
+      const revoke=Number(marker?.[1])===t.revision&&(!attempt||activeRun(attempt));
+      const offer=eligible()&&!runs.some(activeRun);
+      box.replaceChildren();
+      if(stale||(!offer&&!revoke))return;
+      const button=document.createElement("button");
+      button.type="button";
+      button.id=revoke?"aiRevoke":"aiDelegate";
+      button.textContent=revoke?"撤回委托":"交给 AI";
+      button.setAttribute("aria-describedby","aiDelegationHint");
+      const hint=document.createElement("span");
+      hint.className="muted";
+      hint.id="aiDelegationHint";
+      hint.textContent=revoke
+        ? attempt?"AI 正在起草，可撤回本次委托。":offer?"已标记本版。后台每 10 分钟核对委托，修改后需重新授权。":"当前无法执行，可撤回本版标记。"
+        : (attempt||marker?"如需继续，请重新委托。":"")+
+          "Codex 仅使用标题、可共享要求和备注起草，不读取附件或聊天。每 10 分钟检查，每天最多 3 条，草稿由你验收。";
+      button.onclick=()=>safely(()=>submit(revoke),button);
+      box.append(button,hint);
+    }
+    async function submit(revoke){
+      if(saving||!current())return;
+      saving=true;
+      try {
+        await flush();
+        if(!current())return;
+        const path="tasks/"+t.task_uuid, revision=t.revision;
+        if(!revoke){
+          const [policy,{runs}]=await Promise.all([api(path+"/handoffs"),api(path+"/runs")]);
+          if(!current())return;
+          if(!eligible()||policy.unavailable||policy.local_only||runs.some(activeRun))
+            throw Error("当前任务暂不能委托，请核对来源权限和执行进度");
+        }
+        if(drawerDirty()||revision!==t.revision)throw Error("任务已修改，请保存后重试");
+        const original=(t.notes||"").trim(), body=original.replace(aiMarker,"").trim();
+        const notes=revoke?body:[body,`【交给 AI · v${revision+1}】`].filter(Boolean).join("\n");
+        if(!revoke&&notes===original)throw Error("请先移除备注中的手写委托标记");
+        if(notes!==original)await api(path,"PATCH",{expected_revision:revision,notes},
+          revoke?null:`beiyang:auto:v1:${t.task_uuid}:${revision+1}`);
+        await load();
+        if(!current())return;
+        if(drawerDirty())throw Error("委托状态已更新。请保留新编辑并刷新任务核对");
+        await detail(t.task_uuid);
+      } finally {
+        saving=false;
+        render();
+      }
+    }
+    const watcher=new MutationObserver(render);
+    watcher.observe(progress,{attributes:true,attributeFilter:["data-signature"]});
+    watcher.observe($("requirements"),{childList:true});
+    render();
+  }
   async function extend(t,files,evidence,mutation,flush){
     const base="tasks/"+t.task_uuid+"/";
     const [{deliveries},history,{targets}]=await Promise.all([
@@ -704,7 +773,7 @@ const personal = (() => {
         t.kind==="exam"?'<button id="examReview">创建独立复习任务</button>':""}</section>
       ${t.source_platform in providers||t.source_platform==="manual"?'<details id="linkEvidence"><summary>手动关联原消息</summary><div id="pickMessage"></div></details>':""}
       `;
-    $("handoff").innerHTML=`<div id="archiveRole"></div>
+    $("handoff").innerHTML=`<div class="flex" id="aiDelegation"></div><div id="archiveRole"></div>
       <p class="note" id="workspacePath">${esc(history.workspace||"关联会话已停用，请先核对采集范围。")}</p>
       <div class="flex" id="mainHandoff">
         ${canStart?choice("target","交接目标",Object.fromEntries(options.map(a=>[a.id,
@@ -734,6 +803,7 @@ const personal = (() => {
       showTarget();
     }
     refreshSummary(t);
+    bindDelegation(t,locked,flush);
     function choosePrimary(){
       const ids=checks("identity"), current=roles.filter(r=>ids.includes(r.role_id));
       const prior=$("f-primary")?.value||t.primary_role;

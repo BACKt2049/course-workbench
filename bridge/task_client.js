@@ -36,15 +36,15 @@ const taskClient = (() => {
     paused: "已暂停",
     excluded: "已排除",
   };
-  function api(path, method = "GET", payload) {
+  function api(path, method = "GET", payload, operationKey = null) {
     const body = JSON.stringify(payload);
-    const id = JSON.stringify([method, path, body, method === "GET" ? readGeneration : null]);
+    const id = JSON.stringify([method, path, body, method === "GET" ? readGeneration : operationKey]);
     if (inFlight.has(id)) return inFlight.get(id);
     const headers = {};
     if (body) {
-      if (!keys.has(id)) keys.set(id, Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-"));
+      if (!operationKey && !keys.has(id)) keys.set(id, Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-"));
       headers["Content-Type"] = "application/json";
-      headers["Idempotency-Key"] = keys.get(id);
+      headers["Idempotency-Key"] = operationKey || keys.get(id);
     }
     const signal = path === "version" && AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined;
     const request = fetch("/api/v1/" + path, { method, headers, body, signal, credentials: "same-origin" })

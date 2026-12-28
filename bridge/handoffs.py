@@ -7,7 +7,7 @@ import tempfile
 import threading
 import time
 
-from . import agent_bridge
+from . import agent_bridge, agent_work
 from .parser import classify_file
 from .personal import details, folder_name
 from .task_service import digest, now, uid
@@ -53,22 +53,28 @@ def response(builder, row, db=None):
 
 def prepare(service, db, ref, revision, body):
     task = service.get(ref, db, revision)
+    agent_work.retire_stale(db, task)
     if task.decision != "accepted" or task.status in ("cancelled", "done"):
         raise ValueError("请先接纳或恢复任务")
     rid = uid()
     key = body.get("target", "codex_desktop")
     trust = agent_bridge.target(key).trust
-    archive(db, task, body.get("primary_role"))
     builder = TaskContextBuilder(service)
+    selected = body.get("context", [])
+    if not isinstance(selected, list) or not all(isinstance(event, str) for event in selected):
+        raise ValueError("上下文需要事件 ID 列表")
+    if selected:
+        # Apply the same policy gate as the context picker before reading any message.
+        _, policies = builder.policies(task.task_uuid, "external", db)
+        if any(not policy["retain_days"] for policy in policies):
+            raise PermissionError("来源不允许交接上下文")
+    archive(db, task, body.get("primary_role"))
     scope = builder.next_scope(db, task.task_uuid, "handoffs", key)
     context = []
-    for event in body.get("context", []):
+    for event in selected:
         row = db.execute(
             """SELECT m.event_id,m.sent_at,m.sender,m.is_self,m.body FROM source_events m
             JOIN sources s USING(source_id) WHERE m.event_id=? AND m.body!='' AND m.state!='held'
-            AND coalesce(json_extract(s.policy,'$.model'),'configured')!='local'
-            AND coalesce(json_extract(s.policy,'$.collection'),'on')='on'
-            AND coalesce(json_extract(s.policy,'$.retain_days'),30)>0
             AND m.source_id IN (SELECT a.source_id FROM evidence e JOIN source_events a USING(event_id)
                                 WHERE e.task_id=?)""",
             (event, task.task_uuid),

@@ -18,6 +18,16 @@ class InstallationTests(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.home = self.root / "模拟用户"
 
+    def test_agent_commands_do_not_open_a_window_on_storage_failure(self):
+        for flag in ("--task-mcp", "--agent-skill"):
+            self.assertFalse(self.launcher._is_gui_launch([flag]))
+            with (patch.object(self.launcher.sys, "argv", ["app", flag]),
+                  patch.object(self.launcher, "configure_storage", side_effect=OSError()),
+                  patch.object(self.launcher.sys, "stderr", None),
+                  patch.object(self.launcher.ctypes, "windll", create=True) as win):
+                self.assertEqual(self.launcher.main(), 1)
+                win.user32.MessageBoxW.assert_not_called()
+
     def test_relocation_uses_same_user_storage(self):
         env = {}
         first = self.launcher.configure_storage(self.root / "first", self.home, env)

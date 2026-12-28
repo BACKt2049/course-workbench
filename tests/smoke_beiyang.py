@@ -871,6 +871,34 @@ def run():
                     pending.click()
                     page.locator("#confirmDelivery").wait_for()
                     page.locator("#close").click()
+                    # A partial answer is retained even if the targeted follow-up is empty.
+                    with store.service.transaction() as db:
+                        ingestion.stage(db, sid, [dict(
+                            serverId="9007199254741101", sender="王老师", time=now(), isSelf=False,
+                            content="请大家分别办理\n1. 填写学术会议回执\n2. 整理调研材料",
+                        )])
+                    first = "填写学术会议回执"
+                    result = extraction.run_queue(
+                        store, {"account_key": account},
+                        {"backend": "ollama", "model": "fixture", "base_url": "http://localhost"},
+                        lambda prompt: [dict(title=first, quote=first)] if first in prompt else [], None,
+                    )
+                    assert result["added_count"] == 1 and not result["llm_errors"], result
+                    page.locator("#nav [data-view=sources]").click()
+                    page.locator(f"#list [data-source='{sid}']").first.click()
+                    page.locator("#receipt:enabled").wait_for()
+                    assert "需核对 1" in page.locator("#f-event option:checked").inner_text()
+                    page.locator("#receipt").click()
+                    page.locator("#receiptResult").filter(has_text="整理调研材料").wait_for()
+                    page.once("dialog", lambda dialog: dialog.accept())
+                    page.locator("#receiptResult [data-recover]").click()
+                    page.locator("#receiptResult").filter(has_text="已恢复").wait_for()
+                    assert not page.locator("#receiptResult [data-recover]").count()
+                    assert "需核对" not in page.locator("#f-event option:checked").inner_text()
+                    recovered = [t for t in store.list_tasks() if t.title == "整理调研材料"]
+                    assert len(recovered) == 1 and recovered[0].decision == "candidate"
+                    page.locator("#close").click()
+                    print("PASS message receipt and recovery into candidate")
                     for site in ("tju", "zhs"):
                         page.locator("#nav [data-view=sources]").click()
                         page.locator(f"#list [data-site={site}]").click()
@@ -909,7 +937,8 @@ def run():
                     page.locator("#newThread").wait_for()
                     assert page.locator("#f-title").input_value()==task.title
                     assert page.locator("#nav [data-view=today]").get_attribute("aria-current")=="page"
-                    assert page.locator("#materials").evaluate("e=>e.open")
+                    # fromCard opens this after the asynchronous detail load.
+                    page.locator("#materials[open]").wait_for()
                     page.locator("#close").click()
                     page.locator("#nav [data-view=today]").click()
                     page.locator("#roleFilter").select_option("")

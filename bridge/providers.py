@@ -218,6 +218,8 @@ def configure(db, provider, body, revision):
         db.execute(
             "UPDATE sources SET revision=revision+1 WHERE provider=? AND account_key=?", (provider, account)
         )
+    from .agent_work import retire_stale
+    retire_stale(db)
     return rule(db, provider, account)
 
 

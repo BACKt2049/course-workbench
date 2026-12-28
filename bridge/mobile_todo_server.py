@@ -20,7 +20,7 @@ import threading
 import time
 from .task_service import public_task, Conflict
 from .task_api import TaskAPI
-from . import devices
+from . import agent_protocol, devices
 from datetime import datetime
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -145,7 +145,8 @@ class _RateLimiter:
 
 
 def _tasks_payload(store: InboxStore) -> dict[str, Any]:
-    tasks = [public_task(t) for t in store.list_tasks(include_done=True)]
+    # Legacy routes keep the mobile projection even on the local workbench server.
+    tasks = TaskAPI(store, local=False).read(["tasks"], {})["tasks"]
     logs = [dict(synced_at=log.synced_at, status=log.status) for log in store.list_sync_logs(limit=10)]
     todo_cnt = sum(1 for t in tasks if t["status"] != "done")
     done_cnt = sum(1 for t in tasks if t["status"] == "done")
@@ -172,6 +173,38 @@ class _MobileHTTPServer(ThreadingHTTPServer):
     def handle_error(self, request, client_address):
         if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
             super().handle_error(request, client_address)
+
+
+def _workbench_overflow(store, snapshot):
+    """Only the local list needs permissions beyond the bounded agent page."""
+    seen = {item["id"] for item in snapshot["items"]}
+    if len(seen) >= snapshot["total_active"] + snapshot["total_done"]:
+        return []
+    with store._connect() as db:
+        db.execute("BEGIN")
+        if str(db.execute("SELECT seq FROM local_version WHERE id=1").fetchone()[0]) != snapshot["version_seq"]:
+            return []  # Never combine grants from two versions.
+        runs = agent_protocol._active_handoff_map(db)
+        locked = agent_protocol._local_only_task_ids(db)
+        rows = []
+        for row in db.execute("SELECT * FROM tasks"):
+            if row["id"] in seen:
+                continue
+            task = store._row_to_task(row)
+            status = runs.get(task.task_uuid, {}).get("status")
+            running = status in ("queued", "running")
+            owner, _ = agent_protocol.task_ownership(
+                task, active_running=running, handoff_waiting=status == "waiting"
+            )
+            local_only = task.task_uuid in locked
+            rows.append(dict(
+                ref=f"@T{task.id}", task_uuid=task.task_uuid, revision=task.revision,
+                ownership=owner, local_only=local_only,
+                allowed_actions=agent_protocol.allowed_actions(
+                    task, local=True, active_running=running, local_only=local_only
+                ),
+            ))
+        return rows
 
 
 def create_mobile_server(
@@ -332,6 +365,7 @@ def create_mobile_server(
                 return
 
             if local and path in {
+                "/tju/agent_surface.js",
                 "/tju/personal.js",
                 "/tju/quick_bar.js",
                 "/tju/timer_ui.js",
@@ -398,9 +432,15 @@ def create_mobile_server(
 
         def _v1(self):
             try:
-                if urlparse(self.path).path.strip("/").split("/")[:3] == ["api", "v1", "system"]:
+                parsed = urlparse(self.path)
+                parts = parsed.path.strip("/").split("/")
+                snapshot = local and parts == ["api", "v1", "agent", "snapshot"]
+                context = local and parts[:4] == ["api", "v1", "agent", "tasks"]
+                if snapshot or context or parts[:3] in (["api", "v1", "system"], ["api", "v1", "rsi"]):
                     host = self.headers.get("Host")
                     if (not local or self.client_address[0] != "127.0.0.1"
+                            or len(self.headers.get_all("Host", [])) != 1
+                            or len(self.headers.get_all("Origin", [])) > 1
                             or host not in {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
                             or self.headers.get("Origin", f"http://{host}") != f"http://{host}"
                             or any(h.lower().startswith(("forwarded", "x-forwarded-", "cf-connecting-ip", "x-real-ip"))
@@ -416,11 +456,16 @@ def create_mobile_server(
                 payload = api.request(self.command,self.path,
                             self._read_json_body() if self.command != "GET" else None,
                             self.headers.get("Idempotency-Key",""))
+                query = parse_qs(parsed.query) if snapshot else {}
+                if (snapshot and payload.get("surface") == "http_local" and query.get("workbench") == ["1"]
+                        and query.get("include_done") == ["1"] and query.get("limit") == ["100"]):
+                    payload["workbench_rows"] = _workbench_overflow(inbox_store, payload)
                 self._send_json(200, {"ok":True,**payload})
             except (ConnectionError, TimeoutError):
                 self.close_connection = True
             except Conflict as exc:
-                self._send_json(409,{"ok":False,"error":str(exc),"current":exc.current})
+                hint = agent_protocol.conflict_details(exc) if parts[2:3] in (["tasks"], ["agent"]) else {}
+                self._send_json(409, {"ok": False, "error": str(exc), "current": exc.current, **hint})
             except KeyError:
                 self._send_json(404,{"ok":False,"error":"记录或接口不存在"})
             except PermissionError:
@@ -496,7 +541,9 @@ def create_mobile_server(
                     source_title="手机端添加", source_platform="manual",
                     deduplicate=False,
                 )
-                self._send_json(200, {"ok": True, "created": created, "task": public_task(task)})
+                with inbox_store._connect() as db:
+                    row = TaskAPI._redact_remote(db, public_task(task))
+                self._send_json(200, {"ok": True, "created": created, "task": row})
                 return
 
             if path == "/api/tasks/clear-done":

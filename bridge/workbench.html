@@ -89,6 +89,16 @@
             <button type="button" data-view="categories" id="aiReviewButton" hidden>AI 待确认</button>
             <button data-view="sources">管理来源</button>
           </div>
+          <section id="byRelay" hidden aria-label="人机接力">
+            <div class="by-relay-line">
+              <button id="byRelayToggle" aria-expanded="true" aria-controls="byOwners"
+                title="展开或收起接力筛选" aria-label="人机接力筛选">接力</button>
+              <div id="byOwners" role="group" aria-label="按归属筛选全部任务"></div>
+              <button id="byRelayRetry" hidden>接力状态暂不可用，重试</button>
+              <button id="byInspectToggle" aria-expanded="false" aria-controls="byInspector">AI 快照</button>
+            </div>
+            <pre id="byInspector" hidden aria-label="只读接力与 RSI 统计" tabindex="0"></pre>
+          </section>
           <div id="list"></div>
           <button id="addInline" hidden>＋　添加一项待办</button>
         </div>
@@ -143,6 +153,7 @@
   <script src="/tju/quick_bar.js"></script>
   <script src="/tju/routines_ui.js"></script>
   <script src="/tju/workspaces.js"></script>
+  <script src="/tju/agent_surface.js"></script>
   <script>
     "use strict";
     const $ = (id) => document.getElementById(id);
@@ -199,6 +210,7 @@
       patrols: "巡检状态",
     };
     const { status: statusText, api } = taskClient;
+    const relay = createAgentSurface();
     const icon = (k) => '<svg width="19" height="19" viewBox="0 0 24 24"><path d="' + icons[k] + '"/></svg>';
     $("refresh").insertAdjacentHTML("afterbegin", icon("refresh"));
     $("add").insertAdjacentHTML("afterbegin", icon("add"));
@@ -500,7 +512,7 @@
       dashboard();
     }
     function blank(text) {
-      const filtered = filteredByUser() || (view==="today" && byState!=="all");
+      const filtered = filteredByUser() || relay.owner || (view==="today" && byState!=="all");
       return (
         '<div class="panel blank">' +
         icon(filtered ? "search" : view) +
@@ -516,6 +528,8 @@
       );
     }
     function row(t) {
+      const semantic = relay.describe(t);
+      const toggleAction = confirmTask(t) ? "detail" : archive(t) || t.status === "done" ? "restore" : "complete";
       const sourceIcon =
         t.source_platform === "course"
           ? "course"
@@ -527,18 +541,18 @@
         Boolean,
       );
       return (
-        '<div class="row'+(completedToday(t)?" by-finished":"")+'">' +
-        (t.delivery_status === "pending" || t.status === "review" ?
+        '<div class="row'+(completedToday(t)?" by-finished":"")+'" '+semantic.attributes+'>' +
+        (!archive(t) && (t.delivery_status === "pending" || t.status === "review") ?
           '<span class="check pending" aria-hidden="true">·</span>' :
           '<button class="check ' + (confirmTask(t) ? 'candidate" data-task="' :
             (t.status === "done" ? "done" : "") + '" data-toggle="') + t.task_uuid +
-          '" aria-label="' + (confirmTask(t) ? "查看待确认任务" : t.status === "done" ? "恢复任务" : "完成任务") +
+          '" data-by-action="' + toggleAction + '" aria-label="' + (confirmTask(t) ? "查看待确认任务" : toggleAction === "restore" ? "恢复任务" : "完成任务") +
           " " + esc(t.title) + '">' + (confirmTask(t) ? "?" : t.status === "done" ? "✓" : "") + "</button>") +
-        '<button class="body" data-task="' +
+        '<button class="body" data-by-action="detail" aria-label="查看详情 @T' + t.id + ' ' + esc(t.title) + '" data-task="' +
         t.task_uuid +
         '"><strong>' +
         esc(t.title) +
-        '</strong><div class="meta">' +
+        '</strong><div class="meta">' + semantic.badge +
         categoryUI.badges(t) + personal.badges(t) + (t.pinned ? '<span class="tag by-pinned">置顶</span>' : "") + '<span class="origin tag" data-origin="'+esc(t.source_platform)+'">' +
         icon(sourceIcon) +
         esc((t.source_platform==="wechat"&&!t.source_title?.includes("微信")?"微信 · ":"")+(t.source_title||"本地")) +
@@ -556,14 +570,15 @@
           .join("") +
         "</div></button>" +
         focusUI.badge(t.task_uuid) +
-        (confirmTask(t) ? `<div class="quick-actions">${t.due_precision==="review" ? `<button data-task="${t.task_uuid}">核对日期</button>` :
-          `<button class="primary" data-decide="accept" data-ref="${t.task_uuid}">接纳</button>`}<button data-decide="ignore" data-ref="${t.task_uuid}">忽略</button></div>` : "") +
-        (!confirmTask(t) && t.status==="review" ? `<button class="primary" data-result="${t.task_uuid}">验收</button>` :
-          t.delivery_status==="pending" ? `<button class="primary" data-delivery-task="${t.task_uuid}">核对交付</button>` : "") +
+        (confirmTask(t) ? `<div class="quick-actions">${t.due_precision==="review" ? `<button data-by-action="detail" aria-label="核对日期" data-task="${t.task_uuid}">核对日期</button>` :
+          `<button class="primary" data-by-action="accept" aria-label="接纳" data-decide="accept" data-ref="${t.task_uuid}">接纳</button>`}<button data-by-action="ignore" aria-label="忽略" data-decide="ignore" data-ref="${t.task_uuid}">忽略</button></div>` : "") +
+        (!archive(t) && !confirmTask(t) && t.status==="review" ? `<button class="primary" data-by-action="review" aria-label="验收" data-result="${t.task_uuid}">验收</button>` :
+          !archive(t) && t.delivery_status==="pending" ? `<button class="primary" data-by-action="confirm_delivery" aria-label="核对交付" data-delivery-task="${t.task_uuid}">核对交付</button>` : "") +
         (t.priority === "high" && !confirmTask(t) ? '<span class="tag warn">高优先级</span>' : "") +
-        (t.decision==="accepted"&&!confirmTask(t)&&!archive(t)&&t.status!=="done"?'<button class="by-codex" data-handoff="'+t.task_uuid+'">交接</button>':"") +
+        (t.decision==="accepted"&&!confirmTask(t)&&!archive(t)&&["todo","doing"].includes(t.status)?
+          `<button class="by-codex" data-by-action="handoff" aria-label="交接" data-handoff="${t.task_uuid}" ${semantic.guard}>交接</button>`:"") +
         (!archive(t) ? '<button type="button" class="by-pin" data-pin="' + t.task_uuid + '" aria-pressed="' + (t.pinned ? "true" : "false") + '" aria-label="' + (t.pinned ? "取消置顶" : "置顶任务") + '" title="' + (t.pinned ? "取消置顶" : "置顶任务") + '">' + (t.pinned ? "已置顶" : "置顶") + "</button>" : "") +
-        '<button class="more" data-task="' +
+        '<button class="more" data-by-action="detail" data-task="' +
         t.task_uuid +
         '" aria-label="详情" title="查看详情">' +
         icon("next") +
@@ -574,7 +589,7 @@
       displayFilters();
       const q = $("search").value.toLowerCase(),
         f = $("filter").value;
-      const filterKey=JSON.stringify([view,byState,q,f,$("roleFilter").value,$("categoryFilter")?.value||"",$("noDue").checked]);
+      const filterKey=JSON.stringify([view,byState,relay.owner,q,f,$("roleFilter").value,$("categoryFilter")?.value||"",$("noDue").checked]);
       const changedFilter=filterKey!==pageFilter;
       if(changedFilter){
         for(const key of taskPages.keys())if(key!=="agenda")taskPages.delete(key);
@@ -584,13 +599,13 @@
       const anchor=!changedFilter && window.scrollY>0 && [...$("list").querySelectorAll(".body[data-task]")]
         .find(b=>b.getBoundingClientRect().bottom>0 && b.getBoundingClientRect().top<innerHeight);
       const anchorY=anchor && anchor.getBoundingClientRect().top;
-      const filtered = tasks.filter(
+      const filtered = relay.filter(tasks.filter(
         (t) =>
           personal.filter(t) && categoryUI.matches(t) && (!f || t.source_platform === f) &&
           (!q || [t.title, t.source_title, t.detail, t.notes, t.initiator, t.owner].join(" ").toLowerCase().includes(q)),
-      );
+      ));
       // Pinned tasks always come first in active views, never duplicated below.
-      const pinView = !["archive","inbox"].includes(view) && !(view==="today" && byState==="done");
+      const pinView = !relay.owner && !["archive","inbox"].includes(view) && !(view==="today" && byState==="done");
       const pinned = pinView ? filtered.filter((t) => t.pinned && !archive(t) && t.status !== "done") : [];
       const pinnedSet = new Set(pinned.map((t) => t.task_uuid));
       const regular = pinnedSet.size ? filtered.filter((t) => !pinnedSet.has(t.task_uuid)) : filtered;
@@ -599,7 +614,7 @@
         "今天要做":["今天计划","今天开始","进行中"],
         "待确认":["待确认"], "今日已完成":[],
       };
-      const groups = view==="today" ? Object.keys(buckets) : [tabLabels[view]];
+      const groups = relay.owner ? [relay.label + " · 全部任务"] : view==="today" ? Object.keys(buckets) : [tabLabels[view]];
       const pinnedPage = pageOf(pinned, "pinnedTasks", 40);
       const pinnedHtml = pinned.length
         ? '<div id="pinnedTasks" class="group due"><h3>置顶</h3><b>' + pinned.length + '</b></div><div class="panel">' +
@@ -607,7 +622,7 @@
         : "";
       const groupsHtml = groups
         .map((k, groupIndex) => {
-          const items = regular.filter((t) =>
+          const items = relay.owner ? regular : regular.filter((t) =>
             view === "today"
               ? (k==="今日已完成" ? byState!=="pending"&&completedToday(t) : byState!=="done"&&buckets[k].includes(group(t)))
               : view === "archive"
@@ -616,7 +631,7 @@
                   ? confirmTask(t)
                   : !archive(t),
           );
-          if (view==="today") items.sort((a,b)=>buckets[k].indexOf(group(a))-buckets[k].indexOf(group(b)));
+          if (!relay.owner && view==="today") items.sort((a,b)=>buckets[k].indexOf(group(a))-buckets[k].indexOf(group(b)));
           const key="tasks"+groupIndex;
           const page=pageOf(items,key,40);
           return items.length
@@ -632,7 +647,7 @@
             : "";
         })
         .join("");
-      $("list").innerHTML = pinnedHtml + groupsHtml || blank(view==="today"&&!filteredByUser()&&byState==="all"?"今天没有安排":"没有匹配的记录");
+      $("list").innerHTML = pinnedHtml + groupsHtml || blank(!relay.owner&&view==="today"&&!filteredByUser()&&byState==="all"?"今天没有安排":"没有匹配的记录");
       focusUI.tick();
       if(anchor){
         const next=[...$("list").querySelectorAll(".body[data-task]")].find(b=>b.dataset.task===anchor.dataset.task);
@@ -659,7 +674,7 @@
       $("list").innerHTML = `<p class="muted" role="status">${info.quiet?"免打扰中，桌面通知已暂停。　":""}
         ${summary || "暂无待查看提醒"}</p><div class="panel" id="reminders">${rows}</div>${page.controls}`;
     }
-    let versionSeq, manageSnapshot="";
+    let versionSeq, manageSnapshot="", loading = false;
     function syncStamp(status) {
       $("syncStamp").title=status.sync?.summary||"";
       const label=!status.sync ? "" :
@@ -670,12 +685,28 @@
     }
     async function load(version) {
       const id = ++loadId;
+      loading = true;
+      try {
+        return await loadView(id, version);
+      } catch (error) {
+        if (id === loadId) invalidateRelay();
+        throw error;
+      } finally {
+        if (id === loadId) loading = false;
+      }
+    }
+    function invalidateRelay() {
+      relay.sync(null, null, view);
+      if ($("list").querySelector("[data-by-ref]") && !manageViews.includes(view) && !schoolViews.includes(view)) render();
+    }
+    async function loadView(id, version) {
       // Read the sequence first so concurrent writes always trigger another check.
       const stamp = version?.seq != null ? version : await api("version");
       if (id !== loadId) return;
       focusUI.calibrate(stamp.server_time);
-      const [data, roles, status, state, routineData, categoryData] = await Promise.all([
+      const [data, roles, status, state, routineData, categoryData, snapshot] = await Promise.all([
         api("tasks"), api("roles"), api("sync-status"), api("timer/state"), api("routines"), api("categories"),
+        relay.fetchSnapshot(),
       ]);
       if (id !== loadId) return;
       tasks = data.tasks;
@@ -687,6 +718,7 @@
         toast("课表加载失败，请刷新重试");
       });
       if (id !== loadId) return;
+      relay.sync(snapshot, stamp.seq, view);
       nav();
       focusUI.sync(state);
       routineUI.sync(routineData);
@@ -731,7 +763,7 @@
               esc(r.error) +
               '</button><button data-source="' +
               r.source_id +
-              '">规则与预览</button></div>'
+              '">规则与处理记录</button></div>'
             );
           if (view === "results")
             return (
@@ -943,16 +975,17 @@
           ? { restore: "恢复" }
           : t.decision === "candidate"
             ? { accept: "接纳", ignore: "忽略" }
+            : t.status === "review" ? {}
             : t.delivery_status === "pending"
               ? { start: "重新开始", snooze: "推迟提醒", cancel: "取消任务", ignore: "忽略" }
               : { complete: "完成", start: "开始", snooze: "推迟提醒", cancel: "取消任务", ignore: "忽略" },
       )
-        .map(([a, l]) => '<button data-action="' + a + '">' + l + "</button>");
+        .map(([a, l]) => `<button data-by-action="${a}" aria-label="${l}" data-action="${a}">${l}</button>`);
       panel(
         id ? "任务详情" : "新建任务",
         edit +
           '<div class="flex task-actions"><button id="save">保存</button>' +
-          (id ? actions.shift() : "") + '</div>' +
+          (id ? actions.shift() || "" : "") + '</div>' +
           '<div id="handoff"></div><div id="progress"></div>' +
           '<details id="taskMore"><summary>更多信息与交付 <span id="attention"></span></summary>' +
           extra + '<div class="by-chips" id="taskRoles">'+personal.roleChecks(t.roles)+'</div>' +
@@ -985,7 +1018,7 @@
                 { draft: "生成初稿", explain: "解释任务", organize: "整理材料", check: "检查成果" },
                 "draft",
               ) +
-              '<button id="run">执行</button></div></details>' +
+              '<button id="run" disabled>执行</button></div></details>' +
               "<details><summary>变更历史</summary>" +
               historyItems
                 .map(
@@ -1111,6 +1144,7 @@
       };
       await personal.extend(t,files,ev,mutation,flush);
       if(ticket!==detailRequest)return;
+      relay.guardDrawer(t);
       $("openMaterials").onclick = (e) =>
         safely(async () => {
           await flush();
@@ -1143,6 +1177,7 @@
       const stale = Number($("title").dataset.revision) !== latest.task.revision;
       const signature=JSON.stringify([stale,runs.runs,files.artifacts]);
       if ($("progress").dataset.signature===signature)return;
+      if ($("progress").dataset.signature) void relay.refresh(true);
       $("progress").dataset.signature=signature;
       const attention=stale || files.artifacts.some(a=>a.decision==="pending") ||
         runs.runs.some(r=>["queued","running"].includes(r.status));
@@ -1181,9 +1216,9 @@
               " · " +
               esc(statusText[a.decision] || a.decision) +
               (!stale && a.decision === "pending" && a.verification === "verified"
-                ? ' <button data-review="' +
+                ? ' <button data-by-action="review" aria-label="验收" data-review="' +
                   a.artifact_id +
-                  '" data-accept="yes">验收</button> <button data-review="' +
+                  '" data-accept="yes">验收</button> <button data-by-action="review" aria-label="退回" data-review="' +
                   a.artifact_id +
                   '">退回</button>'
                 : "") +
@@ -1192,9 +1227,9 @@
           .join("") + (runs.runs.length || files.artifacts.length || stale ? "</details>" : "");
     }
     async function source(id) {
-      const s = await api("sources/" + id),
-        messages = (await api("sources/" + id + "/messages")).messages,
-        p = s.policy;
+      const ticket = ++detailRequest;
+      const s = await api("sources/" + id), p = s.policy;
+      if (ticket !== detailRequest || view !== "sources") return;
       active = "";
       link("");
       const fields = {
@@ -1224,14 +1259,15 @@
             { true: "允许带入已选材料", false: "禁止带入材料" },
             String(p.attachments),
           ) +
-          '<section><h3>测试规则</h3><p class="muted">仅预览。命中语义提炼时会调用本来源允许的模型。</p>' +
-          choice(
-            "event",
-            "选择消息",
-            Object.fromEntries(messages.map((m) => [m.event_id, m.body.slice(0, 60)])),
-            "",
-          ) +
-          '<button id="preview">预览提炼结果</button><pre id="sample"></pre><pre id="proposal"></pre></section></details><button class="primary" id="savePolicy">保存规则</button>',
+          '</details><button class="primary" id="savePolicy">保存规则</button>' +
+          '<section><h3>消息处理记录</h3>' +
+          choice("event", "选择消息", {}, "") +
+          '<pre id="sample" class="by-requirements"></pre>' +
+          '<div class="flex"><button id="receipt">查看当时结果</button><small>只读，不调用模型</small></div>' +
+          '<div id="receiptResult" aria-live="polite"></div></section>' +
+          '<section><h3>测试规则</h3><div class="flex"><button id="preview">重新分析预览</button>' +
+          '<small>按当前设置预览，可能调用模型，不写入任务。</small></div>' +
+          '<pre id="proposal" aria-live="polite" hidden></pre></section>',
       );
       personal.bindPresets();
       const read = () => ({
@@ -1243,26 +1279,88 @@
         auto_list: $("f-auto_list").value === "true",
         attachments: $("f-attachments").value === "true",
       });
+      const refreshMessages = bindMessageReview(id, s, read);
       $("savePolicy").onclick = (e) =>
         safely(async () => {
           $("notice").textContent="";
           const saved=await api("sources/" + id, "PATCH", { expected_revision: s.revision, ...read() });
           s.revision=saved.revision;
+          if (ticket !== detailRequest || !$("drawer").open) return;
+          await refreshMessages(saved.policy);
           await load();
-          toast("规则已保存");
+          if (ticket === detailRequest && $("drawer").open) toast("规则已保存");
         }, e.target);
-      $("f-event").onchange = () => {
-        $("sample").textContent = messages.find((m) => m.event_id === $("f-event").value)?.body || "无可用原文";
-      };
-      $("f-event").onchange();
-      $("preview").onclick = (e) =>
-        safely(async () => {
-          const d = await api("sources/" + id + "/preview", "POST", {
-            expected_revision: s.revision,
-            event_id: $("f-event").value,
-            policy: read(),
+      await refreshMessages(p);
+    }
+    function bindMessageReview(id, s, read) {
+      const base = "sources/" + id, select = $("f-event"), sample = $("sample");
+      const receipt = $("receipt"), result = $("receiptResult"), preview = $("preview"), proposal = $("proposal");
+      let generation = 0;
+      const current = (ticket) => ticket === generation && select.isConnected && $("drawer").open;
+      function reset(message) {
+        ++generation;
+        select.disabled = receipt.disabled = preview.disabled = !select.value;
+        sample.textContent = message;
+        result.replaceChildren();
+        proposal.hidden = true;
+        proposal.textContent = "";
+      }
+      const failure = (error) => error.status === 409 ? "记录或规则已变化，请重新打开来源后核对。" :
+        error.status === 401 ? "请从桌面重新打开工作台。" : error.message || "连接失败，请重试。";
+      function markReview(option, count) {
+        option.text = (count ? "【需核对 " + count + "】" : "") + option.dataset.label;
+      }
+      async function inspect(recovery) {
+        const ticket = generation, event_id = select.value;
+        if (!event_id || receipt.disabled || !current(ticket)) return;
+        if (recovery && !confirm("将「" + recovery.title + "」恢复为一条待确认任务？已有任务保持不变。")) return;
+        receipt.disabled = true;
+        if (recovery) select.disabled = true;
+        result.textContent = recovery ? "正在恢复到待确认…" : "正在读取当时的处理记录…";
+        try {
+          if (recovery) {
+            await api(base + "/recover", "POST", {
+              expected_revision: s.revision, event_id, index: recovery.index, version: recovery.version,
+            });
+            if (!current(ticket)) return;
+            toast("已恢复到待确认，请核对任务内容");
+          }
+          const data = await api(base + "/messages/" + encodeURIComponent(event_id) + "/receipt");
+          if (!current(ticket)) return;
+          markReview(select.selectedOptions[0], data.review_count);
+          result.innerHTML = '<p class="note">' + esc(data.summary) + "</p>";
+          for (const item of data.items) {
+            const row = document.createElement("div");
+            row.className = "by-ai-note" + (item.recoverable ? " review" : "");
+            row.innerHTML = "<strong>" + esc(item.title) + "</strong><span>" + esc(item.status) +
+              (item.task_id ? " · 任务 #" + esc(item.task_id) : "") + "</span><span>" + esc(item.reason) + "</span>";
+            if (item.recoverable) {
+              const button = document.createElement("button");
+              button.dataset.recover = item.index;
+              button.textContent = "恢复到待确认";
+              button.onclick = () => inspect({ index: item.index, title: item.title, version: data.version });
+              row.append(button);
+            }
+            result.append(row);
+          }
+        } catch (error) {
+          if (current(ticket)) result.textContent = failure(error);
+        } finally {
+          if (current(ticket)) receipt.disabled = select.disabled = false;
+        }
+      }
+      receipt.onclick = () => inspect();
+      preview.onclick = async () => {
+        const ticket = generation;
+        preview.disabled = true;
+        proposal.hidden = false;
+        proposal.textContent = "正在重新分析…";
+        try {
+          const d = await api(base + "/preview", "POST", {
+            expected_revision: s.revision, event_id: select.value, policy: read(),
           });
-          $("proposal").textContent = [
+          if (!current(ticket)) return;
+          proposal.textContent = [
             ...d.reasons,
             d.model_used ? "调用了允许的模型" : "本地规则处理",
             "预览 " + d.tasks.length + " 项",
@@ -1274,7 +1372,35 @@
               ].join(" · "),
             ),
           ].join("\n");
-        }, e.target);
+        } catch (error) {
+          if (current(ticket)) proposal.textContent = failure(error);
+        } finally {
+          if (current(ticket)) preview.disabled = false;
+        }
+      };
+      return async (policy) => {
+        const selected = select.value;
+        select.replaceChildren();
+        select.onchange = null;
+        if (policy.collection !== "on" || !policy.retain_days) return reset("当前来源未启用采集或未保留消息快照。");
+        reset("正在读取可用消息…");
+        const ticket = generation;
+        try {
+          const { messages } = await api(base + "/messages");
+          if (!current(ticket)) return;
+          for (const m of messages) {
+            const when = m.sent_at.slice(0, 16).replace("T", " ");
+            const option = new Option("", m.event_id, false, m.event_id === selected);
+            option.dataset.label = when + " · " + (m.is_self ? "我" : m.sender) + " · " + m.body.slice(0, 60);
+            markReview(option, m.review_count);
+            select.add(option);
+          }
+          select.onchange = () => reset(messages[select.selectedIndex]?.body || "暂无可查看的消息");
+          select.onchange();
+        } catch (error) {
+          if (current(ticket)) sample.textContent = failure(error);
+        }
+      };
     }
     document.addEventListener("click", (e) => {
       const d = e.target.closest("button")?.dataset;
@@ -1311,6 +1437,7 @@
           return;
         }
         if (e.target.id === "resetFilter" || e.target.id === "showUnscheduled") {
+          relay.clear();
           byState="all";
           $("noDue").checked=false;
           $("roleFilter").value = $("search").value = $("filter").value = "";
@@ -1320,6 +1447,7 @@
           return;
         }
         if(d.state){
+          relay.clear();
           byState=d.state;
           render();
           return;
@@ -1364,7 +1492,7 @@
           const t = tasks.find((t) => t.task_uuid === d.toggle);
           await api("tasks/" + d.toggle + "/actions", "POST", {
             expected_revision: t.revision,
-            action: t.status === "done" ? "restore" : "complete",
+            action: archive(t) || t.status === "done" ? "restore" : "complete",
           });
           await load();
         }
@@ -1419,6 +1547,7 @@
       resume();
     }
     function connectionLost(error) {
+      invalidateRelay();
       const banner = $("connBanner");
       banner.querySelector("span").textContent = error.status === 401 ?
         "本地工作台会话已刷新，请点击重新连接或从桌面重新打开" : "本地服务连接中断，正在自动重连…";
@@ -1436,13 +1565,14 @@
     });
     async function pollWorkbench() {
       if (document.hidden && !focusUI.hasPip() && !window.documentPictureInPicture?.window) return;
-      if (retryTimer) return;
+      if (retryTimer || loading) return;
       try {
         const id = loadId;
         const version = await api("version");
         focusUI.calibrate(version.server_time);
         focusUI.tick();
-        if ((!failures && version.seq === versionSeq) || id !== loadId || campus.busy()) return;
+        if (id !== loadId || campus.busy()) return;
+        if (!failures && version.seq === versionSeq) return relay.refresh();
         await load(version);
         if (active && $("drawer").open) await progress();
         await runInitialRoute();

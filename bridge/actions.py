@@ -7,6 +7,7 @@ import os
 import shutil
 import threading
 
+from . import agent_work
 from .agents import create_adapter
 from .config import BridgeConfig, TargetConfig
 from .task_service import Conflict, now, timer_only, uid
@@ -63,6 +64,7 @@ class ActionService:
         if not row:
             raise KeyError(run_id)
         task = self.s.get(row["task_id"], db)
+        row = agent_work.visible_run(db, row, task.revision)
         return dict(
             dict(row), stale=task.revision != row["input_revision"] and not self._own_result(db, task, row)
         )
@@ -95,6 +97,7 @@ class ActionService:
 
         def reserve(db):
             t = self.s.get(ref, db, revision)
+            agent_work.retire_stale(db, t)
             if t.decision != "accepted" or t.status not in ("todo", "doing", "review"):
                 raise ValueError("请先接纳或恢复任务")
             db.execute(
@@ -118,10 +121,7 @@ class ActionService:
     def cancel(self, rid):
         with self.s.transaction() as db:
             run = self.get(rid, db)
-            if run["status"] in ("queued", "running"):
-                db.execute(
-                    "UPDATE action_runs SET status='cancelled',updated_at=? WHERE run_id=?", (now(), rid)
-                )
+            if agent_work.cancel_run(db, run):
                 with _lock:
                     if rid in _cancel:
                         _cancel[rid].set()
@@ -129,8 +129,9 @@ class ActionService:
 
     def recover(self):
         with self.s.transaction() as db:
+            agent_work.retire_stale(db)
             for row in db.execute(
-                "SELECT pid,run_id FROM action_runs WHERE status IN ('running','queued')"
+                "SELECT pid,run_id FROM action_runs WHERE status IN ('running','queued') AND action!='agent_claim'"
             ).fetchall():
                 if not running(row[0]):
                     db.execute(

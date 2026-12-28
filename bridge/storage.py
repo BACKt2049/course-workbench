@@ -160,16 +160,35 @@ class DeliveryRecord:
 class InboxStore:
     """Thread-safe lightweight SQLite repository for captured bundles and delivery runs."""
 
-    def __init__(self, db_path: Path | None = None) -> None:
-        ensure_data_dirs()
+    def __init__(self, db_path: Path | None = None, *, existing_only: bool = False) -> None:
         self.db_path = db_path or INBOX_DB_PATH
-        self._init_schema()
+        self._existing_only = existing_only
+        if existing_only:
+            # A client attaching to a running workbench must not migrate, purge
+            # retained evidence or silently create a second database on startup.
+            from .migration import VERSION
+
+            with self._connect() as db:
+                required = {"tasks", "action_runs", "commands", "task_events", "task_sources",
+                            "sources", "source_events", "evidence", "local_version", "exam_reviews",
+                            "selection", "provider_rules", "reminders"}
+                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                columns = {r["name"] for r in db.execute("PRAGMA table_info(reminders)")}
+                if (db.execute("PRAGMA user_version").fetchone()[0] != VERSION or not required <= tables
+                        or not {"lease_until", "resolved_at", "ack_at", "kind", "phase", "basis"} <= columns):
+                    raise RuntimeError("工作台数据结构不兼容，请先用工作台核对版本")
+        else:
+            ensure_data_dirs()
+            self._init_schema()
         from .task_service import TaskService
         self.service = TaskService(self)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(str(self.db_path), timeout=15)
+        if self._existing_only:
+            conn = sqlite3.connect(self.db_path.absolute().as_uri() + "?mode=rw", uri=True, timeout=15)
+        else:
+            conn = sqlite3.connect(str(self.db_path), timeout=15)
         conn.row_factory = sqlite3.Row
         try:
             conn.execute("PRAGMA busy_timeout=15000")

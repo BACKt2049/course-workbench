@@ -11,6 +11,7 @@ from .storage_paths import (
     ROOTS, read_storage_pointer, write_storage_pointer, wecom_root_history,
 )
 
+from .agent_work import busy_count
 from .migration import backup_db, verify, VERSION
 from .task_service import encode, now
 from .task_workspace import TaskContextBuilder, file_hash, inside
@@ -42,10 +43,7 @@ def backup(path, target):
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version > VERSION:
             raise ValueError("需要更新客户端")
-        if (
-            version
-            and db.execute("SELECT 1 FROM action_runs WHERE status IN ('queued','running')").fetchone()
-        ):
+        if version and busy_count(db):
             raise ValueError("请等待正在运行的任务结束")
         backup_db(path, target / "inbox.db")
         with closing(sqlite3.connect(target / "inbox.db")) as copy:
@@ -184,9 +182,7 @@ def _lock_databases(roots, locks):
                 if db.execute("PRAGMA user_version").fetchone()[0] > VERSION:
                     raise ValueError("需要更新客户端")
                 runs = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='action_runs'")
-                if runs.fetchone() and db.execute(
-                    "SELECT 1 FROM action_runs WHERE status IN ('queued','running')"
-                ).fetchone():
+                if runs.fetchone() and busy_count(db):
                     raise ValueError("请等待正在运行的任务结束")
                 counts = _counts(db)
     return databases, counts

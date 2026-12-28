@@ -552,3 +552,52 @@ progress::-webkit-progress-value { background:#0875bc; }
   .by-review-row .body { flex-basis: 100%; }
   .by-cat-child .muted { margin-left: 0; }
 }
+
+/* Relay filters use the width of the list, including in the embedded split view. */
+#byRelay { container-type: inline-size; margin: 10px 0 14px; }
+.by-relay-line, #byOwners { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#byRelay button {
+  min-height: 32px; padding: 4px 8px; border: 1px solid transparent; border-radius: 16px;
+  font-size: 12px; color: var(--blue); background: transparent; line-height: 1.45;
+}
+#byRelay #byRelayToggle { color: var(--muted); font-weight: 600; padding-left: 2px; }
+#byRelay #byInspectToggle { margin-left: auto; font-weight: 600; }
+#byRelay button[aria-expanded]::after {
+  content: ""; display: inline-block; width: 5px; height: 5px; margin: 0 2px 3px 7px;
+  border-right: 1.5px solid; border-bottom: 1.5px solid; transform: rotate(45deg);
+}
+#byRelay button[aria-expanded=true]::after { transform: rotate(225deg); margin-bottom: 0; }
+#byRelay [data-by-owner] {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  background: #f1f6fb; border-color: #dae6f1;
+}
+#byOwners b { font-size: 13px; font-variant-numeric: tabular-nums; }
+#byRelay button:hover, #byRelay #byInspectToggle[aria-expanded=true] { background: var(--soft); border-color: #aecce5; }
+#byRelay [aria-pressed=true] { color: white; background: var(--blue); border-color: var(--blue); }
+#byRelay [aria-pressed=true]:hover { background: var(--navy); }
+#byInspector {
+  margin: 8px 0 0; padding: 12px 14px; max-height: 16rem; overflow: auto; white-space: pre-wrap;
+  overflow-wrap: anywhere; border-radius: 8px; background: #f1f6fb; color: var(--navy); font: 13px/1.55 Consolas, monospace;
+}
+.meta .by-local { color: #24596a; background: #e6f4f5; border: 1px solid #c5e2e5; }
+.meta .by-owner { color: var(--blue); background: var(--soft); }
+.row .by-codex:disabled { background: #f2f5f8; color: var(--muted); filter: none; }
+/* Keep the small completion ring aligned to the title, with a larger pointer target. */
+.row button.check {
+  position: relative; isolation: isolate; flex: 0 0 32px; height: 32px; margin: -3px -6px 0;
+  background: transparent; border: 0; box-shadow: none;
+}
+.row button.check::before {
+  content: ""; position: absolute; z-index: -1; inset: 6px; border-radius: 50%; border: 1.5px solid #819caf;
+}
+.row button.check:hover::before { border-color: var(--blue); box-shadow: 0 0 0 4px var(--soft); }
+.row button.check.done::before { background: var(--blue); border-color: var(--blue); }
+.row .by-pin { min-height: 32px; }
+.row .more { min-width: 32px; justify-content: center; margin: 0 -6px; }
+@container (max-width: 545px) {
+  #byOwners { flex-basis: 100%; order: 1; }
+  #byOwners button { flex: 1 1 auto; }
+}
+@container (max-width: 390px) {
+  #byOwners button { flex-basis: 45%; }
+}

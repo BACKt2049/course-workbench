@@ -155,6 +155,8 @@ def run(
         f"（其中失败 {result['recent_failed']} 条），死信 {result['dead_letter_count']} 批，"
         f"排除 {result['excluded']} 个，未覆盖 {len(result['uncovered'])} 个，失败 {errors} 个。"
     )
+    if result.get("review_count"):
+        summary += f"本轮有 {result['review_count']} 条记录需核对，请在来源中查看消息处理记录。"
     if settings["backend"] == "rules" and not errors:
         summary += "（自动巡检未配置 AI 模型，仅处理本人明确清单，普通聊天已跳过）"
     if errors:

@@ -14,7 +14,7 @@ import stat
 from uuid import UUID
 
 from .personal import details, folder_name
-from .task_service import encode, uid
+from .task_service import encode, inherited_policies, uid
 from .parser import AttachmentInfo, ParsedBundle, classify_file
 
 ACTIONS = {
@@ -331,11 +331,14 @@ class TaskContextBuilder:
 
     def rename_workspace(self, ref, revision=None):
         """Explicitly follow today's task metadata. All scopes remain relative."""
+        from .agent_work import retire_stale
+
         moved = False
         try:
             with self.service.transaction() as db:
                 task = self.service.get(ref, db, revision)
                 tid = task.task_uuid
+                retire_stale(db, task)
                 if db.execute("""SELECT 1 FROM action_runs WHERE task_id=?
                                  AND status IN ('queued','running')""", (tid,)).fetchone():
                     raise ValueError("请等待正在运行的任务结束")
@@ -410,17 +413,9 @@ class TaskContextBuilder:
         from .providers import allowed_sources
 
         with nullcontext(db) if db is not None else self.service.store._connect() as db:
+            tid = self.service.get(tid, db).task_uuid
+            policies = inherited_policies(db, tid)
             refs = self.service.related(tid, "sources", db)
-            keys = [[r["provider"], r["account_key"], r["conversation"]] for r in refs]
-            rows = db.execute("""
-                SELECT s.source_id,s.policy FROM evidence e
-                JOIN source_events m USING(event_id) JOIN sources s USING(source_id)
-                WHERE e.task_id=?
-                UNION
-                SELECT s.source_id,s.policy FROM json_each(?) k JOIN sources s
-                ON s.provider=json_extract(k.value,'$[0]') AND s.account_key=json_extract(k.value,'$[1]')
-                AND s.talker=json_extract(k.value,'$[2]')""", (tid, encode(keys)))
-            policies = {sid: json.loads(policy) for sid, policy in rows}
             if policies.keys() != allowed_sources(db, policies):
                 raise PermissionError("含有未选择或已停用的会话")
         if agent not in (None, "", "local") and any(p.get("model") == "local" for p in policies.values()):
@@ -471,7 +466,8 @@ class TaskContextBuilder:
             raise ValueError("证据已变化，请刷新后重新选择")
         # Reject stale selections before creating any snapshot or copying task data.
         names, materials = {}, []
-        if all(p.get("attachments", True) for p in policies):
+        allow_files = all(p.get("attachments", True) for p in policies)
+        if allow_files:
             materials = [r for r in self.attachments(tid, names, db)
                          if selected_files is None or r["digest"] in selected_files]
         if selected_files is not None and set(selected_files) != {r["digest"] for r in materials}:
@@ -508,7 +504,7 @@ class TaskContextBuilder:
                 continue
             payload = json.loads(row["payload"])
             fields = {k: payload[k] for k in ("links", "voice", "forwardTree", "truncated") if payload.get(k)}
-            if payload.get("media") and rules[row["policy"]].get("attachments", True):
+            if payload.get("media") and allow_files and rules[row["policy"]].get("attachments", True):
                 fields["media"] = payload["media"]
             if fields:
                 rich[eid] = dict(sent_at=row["sent_at"], **fields)

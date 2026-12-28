@@ -10,9 +10,12 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
+from bridge import ingestion
 from bridge.mobile_todo_server import create_mobile_server, load_or_create_mobile_state
 from bridge.storage import InboxStore
+from bridge.task_api import TaskAPI
 
 
 class MobileTodoServerTests(unittest.TestCase):
@@ -45,6 +48,101 @@ class MobileTodoServerTests(unittest.TestCase):
         if jar is not None:
             handlers.append(urllib.request.HTTPCookieProcessor(jar))
         return urllib.request.build_opener(*handlers)
+
+    def _mobile_json(self, path, body=None, *, method=None, key=None):
+        req = urllib.request.Request(
+            self.base + path,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"},
+            method=method,
+        )
+        if key:
+            req.add_header("Idempotency-Key", key)
+        with self._opener().open(req, timeout=5) as resp:
+            return json.load(resp)
+
+    def _local_only_source(self):
+        with self.store.service.transaction() as db:
+            sid = ingestion.register(db, "wechat", "test", "locked@chatroom", "合成来源")
+            ingestion.configure(db, sid, {"model": "local"}, 1)
+        return ("wechat", "test", "locked@chatroom", "fixture", "1")
+
+    def test_legacy_list_matches_remote_tasks_and_preserves_local_edits(self) -> None:
+        locked, _ = self.store.add_task(
+            title="CANARY title", detail="CANARY detail", owner="CANARY owner", priority="high",
+            deadline="CANARY_DEADLINE_NOTE", source_platform="manual", source=self._local_only_source(),
+        )
+        created = self._mobile_json("/api/tasks", {"title": "手机任务", "detail": "普通说明", "deadline": "待通知"})
+        self.assertTrue(created["created"])
+        normal = created["task"]
+        self.assertEqual((normal["title"], normal["detail"]), ("手机任务", "普通说明"))
+        self.assertEqual(normal["deadline"], "待通知")
+        done, _ = self.store.add_task(title="已完成")
+        self.store.service.change(done.id, "complete")
+        ignored, _ = self.store.add_task(title="CANARY ignored")
+        self.store.service.change(ignored.id, "ignore")
+        log = self.store.record_sync_log(
+            trigger_type="manual", agent_name="fixture", bundles_scanned=1, new_tasks_count=1,
+            summary="CANARY summary", status="success",
+        )
+
+        local = TaskAPI(self.store, local=True)
+        path = f"/api/v1/tasks/{locked.id}"
+        local.request("PATCH", path, {"expected_revision": locked.revision, "detail": "CANARY edit"}, "edit")
+        legacy = self._mobile_json("/api/tasks")
+        rows = legacy["tasks"]
+        self.assertEqual(rows, self._mobile_json("/api/v1/tasks")["tasks"])
+        self.assertEqual([row["id"] for row in rows], [locked.id, normal["id"], done.id])
+        self.assertEqual(rows[1], normal)
+        self.assertEqual((rows[0]["title"], rows[0]["detail"], rows[0]["owner"]), ("（仅本机显示）", "", ""))
+        self.assertEqual(rows[0]["deadline"], "")
+        self.assertNotIn("CANARY", json.dumps(legacy))
+        self.assertEqual(legacy["counts"], {"todo": 2, "done": 1, "high": 1, "total": 3})
+        self.assertEqual(legacy["sync_logs"], [{"synced_at": log.synced_at, "status": log.status}])
+        original = local.request("GET", path)["task"]
+        self.assertEqual((original["title"], original["detail"], original["owner"]),
+                         (locked.title, "CANARY edit", locked.owner))
+        self.assertEqual(original["deadline"], "CANARY_DEADLINE_NOTE")
+
+    def test_legacy_create_redacts_source_bound_before_response(self) -> None:
+        source = self._local_only_source()
+        add_task = self.store.add_task
+
+        def create_and_bind(**fields):
+            task, created = add_task(**fields)
+            with self.store.service.transaction() as db:
+                self.store.service.add_source(db, task.task_uuid, source)
+            return task, created
+
+        with patch.object(self.store, "add_task", side_effect=create_and_bind):
+            created = self._mobile_json("/api/tasks", {
+                "title": "CANARY title", "detail": "CANARY detail", "deadline": "CANARY_DEADLINE_NOTE",
+            })
+        self.assertTrue(created["created"])
+        self.assertEqual(created["task"]["deadline"], "")
+        self.assertNotIn("CANARY", json.dumps(created))
+        self.assertEqual(created["task"], self._mobile_json("/api/v1/tasks")["tasks"][0])
+        self.assertEqual(self.store.service.get(created["task"]["id"]).deadline, "CANARY_DEADLINE_NOTE")
+
+    def test_remote_patch_redacts_deadline_in_response_and_409_current(self) -> None:
+        task, _ = self.store.add_task(
+            title="合成任务", deadline="2030-01-15 16:00", source=self._local_only_source(),
+        )
+        path = f"/api/v1/tasks/{task.id}"
+        self.assertTrue(task.deadline)
+        self.assertEqual(self._mobile_json(path)["task"]["deadline"], "")
+        edit = {"expected_revision": task.revision, "deadline": "CANARY_DEADLINE_EDIT"}
+        updated = self._mobile_json(path, edit, method="PATCH", key="edit")
+        with self.assertRaises(urllib.error.HTTPError) as stale:
+            self._mobile_json(path, edit, method="PATCH", key="stale")
+        with stale.exception as response:
+            self.assertEqual(response.code, 409)
+            conflict = json.load(response)
+        self.assertEqual(self.store.service.get(task.id).deadline, edit["deadline"])
+        for field, payload in (("task", updated), ("current", conflict)):
+            with self.subTest(field=field):
+                self.assertEqual(payload[field]["deadline"], "")
+                self.assertNotIn("CANARY", json.dumps(payload))
 
     def test_health_public_and_tasks_require_auth(self) -> None:
         opener = self._opener()

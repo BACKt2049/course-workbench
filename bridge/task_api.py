@@ -7,8 +7,9 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, updater, win_integration
 from . import agent_bridge, ingestion, extraction, providers, personal, handoffs, routines, timer_engine, task_categories
+from . import message_receipts, rsi_feedback, agent_protocol, agent_work
 from .actions import ActionService
-from .task_service import can_clear, public_task, validate, digest, now, today_group
+from .task_service import Conflict, can_clear, public_task, validate, digest, now, today_group
 from .task_workspace import (
     TaskContextBuilder,
     assign_task_space,
@@ -32,9 +33,7 @@ def system_status(store, *, diagnostics=False):
         with store._connect() as db:
             result["database_version"] = db.execute("PRAGMA user_version").fetchone()[0]
             result["task_count"] = db.execute("SELECT count(*) FROM tasks").fetchone()[0]
-            result["busy_actions"] = db.execute(
-                "SELECT count(*) FROM action_runs WHERE status IN ('queued','running')"
-            ).fetchone()[0]
+            result["busy_actions"] = agent_work.busy_count(db)
     return result
 
 
@@ -46,6 +45,31 @@ class TaskAPI:
         self.dto = asdict if local else public_task
         self.actions = ActionService(self.s)
 
+    @staticmethod
+    def _redact_remote(db, row, locked=None):
+        tid = row["task_uuid"]
+        local_only = tid in locked if locked is not None else rsi_feedback.task_source_is_local_only(db, tid)
+        if local_only:
+            row.update(title="（仅本机显示）", detail="", owner="", deadline="")
+        return row
+
+    def _task_command(self, key, payload, execute):
+        # Recheck cached command results too. A source may have become local-only
+        # since the first request, including through a link or a split.
+        if self.local:
+            return self.s.command(key, payload, execute)
+        try:
+            result = self.s.command(key, payload, execute)
+        except Conflict as exc:
+            if exc.current:
+                with self.store._connect() as db:
+                    self._redact_remote(db, exc.current)
+            raise
+        if isinstance(result, dict) and "task" in result:
+            with self.store._connect() as db:
+                self._redact_remote(db, result["task"])
+        return result
+
     def request(self, method, url, body=None, key="", wait=False):
         body = dict(body or {})
         path = urlsplit(url)
@@ -53,6 +77,8 @@ class TaskAPI:
         if parts[:2] != ["api", "v1"]:
             raise KeyError(url)
         route = parts[2:]
+        if len(route) >= 2 and route[0] == "tasks" and route[1].startswith("@T"):
+            route[1] = agent_protocol.resolve_task_ref(route[1])
         if route[:1] == ["system"]:
             if not self.local:
                 raise PermissionError()
@@ -78,9 +104,68 @@ class TaskAPI:
             raise PermissionError()
         if not self.local and (route[:1] == ["setup"] or route[:2] == ["imports", "paste"]):
             raise PermissionError()
-        if not self.local and route[:1] == ["categories"]:
+        if route[:1] == ["agent"]:
+            if method == "GET":
+                query = parse_qs(path.query, keep_blank_values=True)
+                if any(len(values) != 1 for values in query.values()):
+                    raise ValueError("请勿重复指定参数")
+                surface = query.get("surface", [None])[0]
+                match route[1:]:
+                    case ["tasks", ref]:
+                        if set(query) - {"surface"}:
+                            raise ValueError("任务上下文只允许 surface 参数")
+                        return agent_protocol.agent_task_context(self.store, ref, local=self.local, surface=surface)
+                    case ["manifest"]:
+                        return agent_protocol.agent_manifest(local=self.local, surface=surface)
+                    case ["snapshot"]:
+                        if set(query) - agent_protocol.SNAPSHOT_FIELDS.keys() - {"surface", "workbench"}:
+                            raise ValueError("快照参数无效，请查看 agent/manifest 的 snapshot_parameters")
+                        if "workbench" in query and (query["workbench"] != ["1"] or
+                                                    set(query) & {"cursor", "ownership", "group_key", "view"}):
+                            raise ValueError("工作台补充行只用于未筛选的完整首页")
+                        raw_limit = query.get("limit", ["30"])[0]
+                        include_done = query.get("include_done", ["0"])[0]
+                        if include_done not in ("0", "1"):
+                            raise ValueError("include_done 必须为 0 或 1")
+                        if not raw_limit.isascii() or not raw_limit.isdecimal() or len(raw_limit) > 3:
+                            raise ValueError("limit 必须为整数")
+                        return agent_protocol.agent_snapshot(
+                            self.store, local=self.local, surface=surface, limit=int(raw_limit),
+                            include_done=include_done == "1",
+                            **{k: query[k][0] for k in ("cursor", "ownership", "group_key", "view") if k in query},
+                        )
+                    case ["skill"]:
+                        return {"skill": agent_protocol.agent_skill_guide()}
+                    case _:
+                        raise KeyError(route)
+            if method == "POST" and route[1:] == ["proposals"]:
+                if type(body.get("expected_revision")) is not int or body.get("expected_revision") != 0 or not key:
+                    raise ValueError("AI 提议需要 expected_revision=0 和 Idempotency-Key")
+                rev = body.pop("expected_revision")
+                payload = [self.local, method, route, rev, body]
+
+                def create_proposal(db):
+                    t = agent_protocol.propose_draft(
+                        self.s, db, body, actor="agent_local" if self.local else "agent_mcp"
+                    )
+                    return {"task": self.dto(t), "ref": f"@T{t.id}", "ownership": "human_review"}
+
+                return self._task_command(key, payload, create_proposal)
+            raise KeyError(route)
+        if not self.local and route[:1] in (["categories"], ["rsi"]):
             raise PermissionError()
         if self.local:
+            if route[:1] == ["rsi"]:
+                if method == "GET" and route == ["rsi", "summary"]:
+                    return rsi_feedback.summarize(self.store.db_path)
+                if method == "POST" and route == ["rsi", "export-eval"]:
+                    include_local = body.get("include_local_only", False)
+                    if type(include_local) is not bool:
+                        raise ValueError("include_local_only 必须为布尔值")
+                    return rsi_feedback.export_private_eval_cases(
+                        self.store.db_path, include_local_only=include_local
+                    )
+                raise KeyError(route)
             if route[:1] == ["setup"]:
                 from . import engine_setup
 
@@ -214,15 +299,19 @@ class TaskAPI:
                     def cancel(db):
                         run = self.actions.get(rid, db)
                         self.s.get(run["task_id"], db, rev)
-                        db.execute(
-                            """UPDATE action_runs SET status='cancelled',updated_at=?
-                                    WHERE run_id=? AND status IN ('running','queued')""",
-                            (now(), rid),
-                        )
+                        agent_work.cancel_run(db, run)
                         return self.actions.get(rid, db)
 
                     return self.s.command(key, payload, cancel)
-        return self.s.command(key, payload, lambda db: self.write(db, method, route, rev, body))
+        pending_signals: list[dict] = []
+        result = self._task_command(
+            key,
+            payload,
+            lambda db: self.write(db, method, route, rev, body, on_signal=pending_signals.append),
+        )
+        if pending_signals:
+            rsi_feedback.record_signals(self.store.db_path, pending_signals)
+        return result
 
     def read(self, route, qs):
         with self.store._connect() as db:
@@ -252,7 +341,8 @@ class TaskAPI:
                         if qs.get("undated") == ["1"]:
                             rows = [t for t in rows if not t["deadline"]]
                         return {"tasks": rows}
-                    return {"tasks": [self.dto(t) for t in tasks]}
+                    locked = agent_protocol._local_only_task_ids(db)
+                    return {"tasks": [self._redact_remote(db, self.dto(t), locked) for t in tasks]}
                 case ["tasks", ref]:
                     db.execute("BEGIN")
                     task = self.s.get(ref, db)
@@ -261,6 +351,8 @@ class TaskAPI:
                     )
                     if self.local:
                         task_categories.attach_task_categories(db, [payload])
+                    else:
+                        self._redact_remote(db, payload)
                     return {
                         "task": payload,
                         **({"subtasks": timer_engine.list_subtasks(db, task.task_uuid)} if self.local else {}),
@@ -323,15 +415,16 @@ class TaskAPI:
                 case ["handoff-targets"]:
                     return {"targets": agent_bridge.targets()}
                 case ["tasks", ref, "handoffs"]:
+                    db.execute("BEGIN")
                     tid = self.s.get(ref, db).task_uuid
                     builder = self.actions.builder
                     try:
-                        _, policies = builder.policies(tid)
+                        _, policies = builder.policies(tid, db=db)
                     except PermissionError:
                         return {"handoffs": [], "unavailable": True}
                     return {
                         "workspace": str(builder.folder(tid, db)),
-                        "local_only": any(p.get("model") == "local" for p in policies),
+                        "local_only": any(p["model"] == "local" for p in policies),
                         "allow_files": all(p.get("attachments", True) for p in policies),
                         "handoffs": [
                             handoffs.response(builder, r, db)
@@ -342,14 +435,13 @@ class TaskAPI:
                         ]
                     }
                 case ["tasks", ref, "context"]:
+                    db.execute("BEGIN")
                     tid = self.s.get(ref, db).task_uuid
-                    evidence = self.s.related(tid, "evidence")
-                    if any(
-                        not e["enabled"]
-                        or json.loads(e["policy"]).get("model") == "local"
-                        or not json.loads(e["policy"]).get("retain_days", 30)
-                        for e in evidence
-                    ):
+                    try:
+                        _, policies = self.actions.builder.policies(tid, "external", db)
+                    except PermissionError:
+                        return {"context": []}
+                    if any(not policy["retain_days"] for policy in policies):
                         return {"context": []}
                     return {
                         "context": [
@@ -378,14 +470,26 @@ class TaskAPI:
                     return {"sources": [dict(s, enabled=s["source_id"] in enabled) for s in sources]}
                 case ["sources", sid]:
                     return self.source(db, sid)
+                case ["sources", sid, "messages", eid, "receipt"]:
+                    db.execute("BEGIN")
+                    return message_receipts.inspect(db, self.source(db, sid), eid)
                 case ["sources", sid, "messages"]:
+                    db.execute("BEGIN")
+                    try:
+                        cutoff = message_receipts.cutoff(db, self.source(db, sid))
+                    except PermissionError:
+                        return {"messages": []}
                     return {
                         "messages": [
                             dict(r)
                             for r in db.execute(
-                                """SELECT event_id,sent_at,sender,body,is_self,state,error
-                        FROM source_events WHERE source_id=? AND body!='' AND state!='held' ORDER BY rowid DESC LIMIT 100""",
-                                (sid,),
+                                """SELECT e.event_id,e.sent_at,e.sender,e.body,e.is_self,e.state,e.error,
+                                   coalesce(json_extract(r.output,'$.review_counts."' || e.event_id || '"'),0) review_count
+                                   FROM source_events e LEFT JOIN extraction_runs r
+                                     ON r.batch_id=e.batch_id AND r.source_id=e.source_id AND r.state='done'
+                                   WHERE e.source_id=? AND e.body!='' AND e.state!='held'
+                                   AND e.saved_at>? ORDER BY e.rowid DESC LIMIT 100""",
+                                (sid, cutoff),
                             )
                         ]
                     }
@@ -415,7 +519,7 @@ class TaskAPI:
                 return item
         raise KeyError(sid)
 
-    def write(self, db, method, route, rev, body):
+    def write(self, db, method, route, rev, body, *, on_signal=None):
         actor = "user" if self.local else "mobile"
         match method, route:
             case "POST", ["routines"] if rev == 0:
@@ -456,6 +560,8 @@ class TaskAPI:
                 from .wechat_import import import_request
 
                 return import_request(self.store, db, body, rev)
+            case "POST", ["sources", sid, "recover"] if self.local:
+                return message_receipts.recover(self.s, db, self.source(db, sid), rev, body, on_signal=on_signal)
             case "POST", ["tasks", ref, "evidence"] if self.local:
                 t = personal.link_evidence(self.s, db, self.s.get(ref, db, rev), body)
             case "POST", ["tasks", ref, "deliveries"] if self.local:
@@ -516,11 +622,47 @@ class TaskAPI:
                         raise PermissionError()
                 # One command/transaction for the drawer. Keep role history and
                 # manual field protection separate, and return the final revision.
+                before_task = self.s.get(ref, db, rev) if self.local and on_signal is not None else None
                 roles = body.pop("roles", None) if self.local else None
                 t = (self.s.change(ref, "edit", body, expected=rev, db=db, actor=actor)
                      if body or roles is None else self.s.get(ref, db, rev))
                 if roles is not None:
                     t = personal.change(self.s, db, t, "roles", {"roles": roles})
+                if (
+                    before_task is not None
+                    and on_signal is not None
+                    and before_task.source_platform in ("wechat", "qq", "wecom")
+                ):
+                    is_local_only = rsi_feedback.task_source_is_local_only(db, t.task_uuid)
+                    if t.deadline != before_task.deadline:
+                        change = (
+                            "added"
+                            if not before_task.deadline and t.deadline
+                            else "cleared"
+                            if before_task.deadline and not t.deadline
+                            else "changed"
+                        )
+                        on_signal(
+                            rsi_feedback.build_signal(
+                                kind="deadline_corrected",
+                                reason_code=change,
+                                source_platform=before_task.source_platform,
+                                local_only=is_local_only,
+                                title=t.title,
+                                delta={"deadline_change": change},
+                            )
+                        )
+                    if t.title != before_task.title:
+                        on_signal(
+                            rsi_feedback.build_signal(
+                                kind="title_corrected",
+                                reason_code="manual_edit",
+                                source_platform=before_task.source_platform,
+                                local_only=is_local_only,
+                                title=t.title,
+                                delta={"len_delta": len(t.title) - len(before_task.title)},
+                            )
+                        )
             case "POST", ["tasks", "clear-done"] if rev == 0:
                 for item in body["tasks"]:
                     task = self.s.get(item["task_uuid"], db, item["revision"])
@@ -539,14 +681,53 @@ class TaskAPI:
                     "cancel",
                 ):
                     raise PermissionError()
+                before_task = self.s.get(ref, db, rev) if on_signal is not None and action in ("accept", "ignore") else None
                 t = self.s.change(ref, action, body, expected=rev, db=db, actor=actor)
+                if (
+                    before_task is not None
+                    and before_task.decision == "candidate"
+                    and t.decision != before_task.decision
+                ):
+                    fields = dict(source_platform=t.source_platform, title=before_task.title,
+                                  local_only=rsi_feedback.task_source_is_local_only(db, t.task_uuid))
+                    if (t.source_platform == "import" and before_task.source_title.startswith("AI 提议 (")
+                            and db.execute(
+                                """SELECT 1 FROM task_events WHERE task_id=? AND operation='create'
+                                   AND actor IN ('agent','agent_local','agent_mcp')""", (t.task_uuid,)
+                            ).fetchone()):
+                        on_signal(rsi_feedback.build_proposal_signal(accepted=action == "accept", **fields))
+                    elif self.local and t.source_platform in ("wechat", "qq", "wecom"):
+                        on_signal(rsi_feedback.build_signal(
+                            kind="candidate_accepted" if action == "accept" else "candidate_ignored",
+                            reason_code=action, **fields,
+                        ))
             case "POST", ["tasks", ref, "review"] if self.local:
                 if type(body["accept"]) is not bool:
                     raise ValueError("需要验收决定")
+                task = self.s.get(ref, db, rev)
+                artifact = db.execute(
+                    "SELECT run_id FROM artifacts WHERE artifact_id=? AND task_id=?",
+                    (body["artifact_id"], task.task_uuid),
+                ).fetchone()
+                if not artifact:
+                    raise KeyError(body["artifact_id"])
+                run = self.actions.get(artifact["run_id"], db)
                 t = self.actions.review(ref, rev, body["artifact_id"], body["accept"], db=db)
+                if on_signal is not None:
+                    on_signal(rsi_feedback.build_artifact_signal(
+                        accepted=body["accept"], action=run["action"], stale=run["stale"],
+                        local_only=rsi_feedback.task_source_is_local_only(db, task.task_uuid),
+                        source_platform=task.source_platform, title=task.title,
+                    ))
             case "POST", ["tasks", ref, "category-suggestion"] if self.local:
                 task = self.s.get(ref, db, rev)
+                confidence = task.category_confidence
                 t = task_categories.adopt_suggestion(self.s, db, task, expected=rev, actor=actor)
+                if on_signal is not None:
+                    on_signal(rsi_feedback.build_category_signal(
+                        confidence=confidence, local_only=rsi_feedback.task_source_is_local_only(db, task.task_uuid),
+                        source_platform=task.source_platform, title=task.title,
+                    ))
             case "POST", ["providers", "wechat", "selection"] if self.local:
                 items = body.get("conversations")
                 if (body.get("mode", "selected") != "selected" or not isinstance(items, list)
@@ -589,24 +770,28 @@ class TaskAPI:
         payload = dict(self.dto(t), **(personal.details(db, t.task_uuid) if self.local else {}))
         if self.local:
             task_categories.attach_task_categories(db, [payload])
+        else:
+            self._redact_remote(db, payload)
         return {"task": payload}
 
     def preview(self, sid, body, rev):
         from .patrol import model_calls
         from .auto_todo_worker import read_worker_config
-        from .task_service import Conflict
 
         with self.store._connect() as db:
+            db.execute("BEGIN")
             conv = self.source(db, sid)
             if rev != conv["revision"]:
                 raise Conflict()
             policy = conv["policy"]
-            if not providers.source_allowed(db, sid):
+            try:
+                cutoff = message_receipts.cutoff(db, conv)
+            except PermissionError:
                 return {"reasons": ["未选择、暂停或排除采集"], "tasks": []}
             row = db.execute(
                 """SELECT e.*, i.reply_id, i.payload FROM source_events e LEFT JOIN message_info i USING(event_id)
-                   WHERE e.event_id=? AND e.source_id=? AND e.body!='' AND e.state!='held'""",
-                (body["event_id"], sid),
+                   WHERE e.event_id=? AND e.source_id=? AND e.body!='' AND e.state!='held' AND e.saved_at>?""",
+                (body["event_id"], sid, cutoff),
             ).fetchone()
             if not row:
                 raise KeyError(sid)
