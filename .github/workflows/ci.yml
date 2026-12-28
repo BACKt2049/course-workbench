@@ -40,6 +40,14 @@ jobs:
           # Keep the release gate reproducible when Ruff changes its default rules.
           python -m pip install -r requirements.txt "ruff==0.14.3"
 
+      # The isolated gate changes USERPROFILE and LOCALAPPDATA. Keep the browser
+      # installed for this job discoverable inside the temporary test profile.
+      - name: Install Chromium for workbench UI tests
+        shell: pwsh
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}\beiyang-browsers
+        run: python -m playwright install --only-shell chromium
+
       - name: Install wechat-cli dependencies
         working-directory: third_party/wechat-cli
         shell: pwsh
@@ -50,6 +58,8 @@ jobs:
         # Windows can expose the account temp path as RUNNER~1 while Path.resolve()
         # returns the long profile name. Use the job's canonical scratch directory.
         env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}\beiyang-browsers
+          PLAYWRIGHT_CHANNEL: bundled
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
           TMPDIR: ${{ runner.temp }}
