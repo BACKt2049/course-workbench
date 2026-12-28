@@ -1,46 +1,51 @@
 <div align="center">
 
-# 北洋工作台 4.0 — 微信 + QQ + 企业微信三端融合待办助手
+# 北洋工作台 · Beiyang Workbench
 
-**微信群、QQ 群、企业微信群再多，也不怕漏事。**
-100% 本地开源的 Windows **微信 + QQ + 企业微信三端融合**实时待办工作台与 AI 桥接工具
+**让每一句「我来做」都有下文。**
 
-<p>
-  <a href="https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.5"><img src="https://img.shields.io/badge/release-v4.0.5-10b981?style=flat-square" alt="Release v4.0.5" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-38bdf8?style=flat-square" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/OS-Windows%2010%2F11%20%7C%20macOS%20(Apple%20Silicon)-0078d4?style=flat-square" alt="Windows 10/11 & macOS Apple Silicon" />
-  <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square" alt="Python 3.10+" />
-  <img src="https://img.shields.io/badge/Mode-Hybrid%20%7C%20WeChat%20%7C%20QQ%20%7C%20WeCom-2563eb?style=flat-square" alt="3-in-1 Hybrid WeChat QQ WeCom" />
-  <img src="https://img.shields.io/badge/UI-PySide6%20%C2%B7%207%20Skins-8b5cf6?style=flat-square" alt="PySide6 7 Skins" />
-  <img src="https://img.shields.io/badge/Updater-GitHub%20One--Click-f59e0b?style=flat-square" alt="GitHub Auto Updater" />
+从微信、QQ 和企业微信里找出承诺，把任务、课表和交付记录放在一起。
 
+[**▶ 在线体验**](https://backt2049.github.io/course-workbench/)　·　[下载 Windows x64](https://github.com/BACKt2049/course-workbench/releases/download/v4.0.5.1/BeiyangWorkbench-4.0.5.1-win-x64-Setup.exe)　·　[安装指南](docs/MANUAL_SETUP_GUIDE.md)　·　[English](README.en.md)
 
-> **v4.0.5 正式发布！** [下载 Windows 安装包](https://github.com/BACKt2049/course-workbench/releases/download/v4.0.5/BeiyangWorkbench-4.0.5-win-x64-Setup.exe) · [查看发布说明](https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.5) · 微信自动巡检与手动重扫都优先处理最近 3 小时的消息。升级时请沿用原安装目录和数据目录。
->
-> 首次使用请进入「来源与规则」，按账号选择需要整理的会话。空名单不采集，历史回看需指定日期。查看[北洋蓝首页](docs/assets/beiyang4_today.png)和[交接材料预览](docs/assets/beiyang4_handoff.png)。工作台只读聊天，打开 Codex 新对话后由本人核对和发送。工作成果验收与实际交付分别记录。
+[![北洋工作台互动演示。左边选择最近消息，右边核对实验方案的截止时间并加入待办。点击在线体验。](docs/assets/workbench-demo.png)](https://backt2049.github.io/course-workbench/)
 
----
+</div>
 
-> 👋 **你好，欢迎来到 v3.1 三端融合版！**
-> 无论是大学里的几十个微信课程群、QQ 班群与竞赛通知群，还是实习/职场里天天刷屏的企业微信项目群，重要 DDL 和评审节点总是被「收到」淹没。为了既不把私人和工作聊天上传第三方云端，也不把账号交给高危外挂，这个 **100% 本地开源的 Windows 三端融合待办工作台** 在 **v3.1** 正式打通 **微信 + QQ + 企业微信（WeCom）** 三端只读接入：一仓支持 **三端融合 / 纯微信 / 独立 QQ / 独立企业微信** 四种形态，内置 **7 套同步高定皮肤**（含「天津大学 · 北洋蓝」）、桌面置顶小浮窗与 **GitHub 一键安全更新**！
->
-> 项目全部 MIT 开源，欢迎点个 **Star** 鼓励，也欢迎进群聊配置、提需求或直接 Fork 自由 DIY！
+## 试一试，从消息到交付
 
----
+「老师，我今天 17:00 前把采样实验方案发给您。」这句话发出去之后，你可以这样跟进。
 
-## 🧭 新手快速入口（2 种方式任选）
+| 在线演示 | 可以动手试什么 |
+| --- | --- |
+| [**01　消息识别 →**](https://backt2049.github.io/course-workbench/) | 对照原文和截止时间，把承诺加入待办。切到课程群，判断小组作业是否由你负责。 |
+| [**02　今日工作台 →**](https://backt2049.github.io/course-workbench/today.html) | 给实验方案留出半小时，试着改期、完成或撤销，看看空档和进度怎么变。 |
+| [**03　AI 交接 →**](https://backt2049.github.io/course-workbench/handoff.html) | 在独立示例中查看可共享内容，尝试委托、撤回、修改初稿，再分别确认验收和交付。**开发预览**。 |
+
+演示使用预设的虚构消息和草稿，无需安装或登录，不读取设备上的聊天、不调用模型、不发送消息。在同一标签页中可以接着安排刚确认的待办，页脚可重置。也可以下载仓库，直接打开 [`docs/demos/index.html`](docs/demos/index.html)。
+
+## 安装与版本
+
+- **[v4.0.5.1 发布说明及校验文件](https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.5.1)** · 微信巡检优先处理最近 3 小时内包含本人发言的对话和私聊，同时给群通知保留处理机会。覆盖升级请沿用原安装目录和数据目录。
+- **首次使用** · 在「来源与规则」中按账号选择会话。空名单不采集。工作台只读聊天，使用云端模型前请检查共享范围。
+- **演示与安装版** · 网页简化了识别和排期操作。第三个示例中的后台起草尚未包含在 v4.0.5.1。安装版可[预览交接材料](docs/assets/beiyang4_handoff.png)，由你核对并发送。验收成果和实际交付分开记录。
+
+[桌面首页](docs/assets/beiyang4_today.png) · [本周安排](docs/assets/beiyang4_week.png) · [校园学习工作台](docs/校园学习工作台.md) · [演示源码](docs/demos/) · [MIT 许可](LICENSE)
+
+## 部署指南
 
 | 你的使用方式 | 推荐入口 | 耗时 |
 | :--- | :--- | :--- |
 | 📖 **不用 AI 工具，自己按步骤手动安装** | 👉 [**保姆级手动部署与使用指引（中文）**](docs/MANUAL_SETUP_GUIDE.md) · [English](docs/MANUAL_SETUP_GUIDE.en.md)<br>覆盖 Python 环境、Ollama / DeepSeek 配置、微信 / QQ / 企微 3 条路线与排障表 | 约 5 分钟 |
 | 🤖 **换了一台电脑，想让 AI Agent 帮你全自动装好** | 👉 [**其他电脑 AI Agent 一键部署提示词大全（6 大场景）**](docs/AGENT_DEPLOY_PROMPTS.md) · [English](docs/AGENT_DEPLOY_PROMPTS.en.md)<br>适配 Claude Code / Cursor / Codex / Antigravity / Windsurf / Cline / OpenClaw，复制即跑 | 复制粘贴 1 次 |
 
-### 🤖 换台电脑？复制这段提示词给 AI Agent 一键部署
+<details>
+<summary>在另一台电脑上使用 AI 助手部署</summary>
 
 直接把下面整段发给目标 Windows 电脑上的任意 AI 编程助手（完整 6 场景提示词见 [`docs/AGENT_DEPLOY_PROMPTS.md`](docs/AGENT_DEPLOY_PROMPTS.md)，仓库根目录也内置了 [`AGENTS.md`](AGENTS.md) 供 Agent 自动阅读）：
 
 ```text
-请在这台 Windows 电脑上帮我全自动部署并验证开源项目 wechat-agent-bridge（微信 + QQ + 企业微信三端融合本地待办工作台）：
+请在这台 Windows 电脑上帮我全自动部署并验证北洋工作台 course-workbench（微信 + QQ + 企业微信三端融合本地待办工作台）：
 1. 检查 Windows、Python 3.10+、Git、pip（以及可选 Node.js 18+ 和 Ollama），克隆 https://github.com/BACKt2049/course-workbench.git 并先阅读 AGENTS.md。
 2. 创建隔离虚拟环境 .venv 并安装 requirements.txt；若需微信 4.x 本地解码且本机有 Node.js，编译 third_party\wechat-cli。
 3. 以严格只读方式运行 .venv\Scripts\python.exe run.py --detect，探测本机微信 4.x、QQNT、企业微信与 Ollama 状态（严禁登录账号、严禁注入进程或修改原库）。
@@ -49,10 +54,10 @@
 6. 启动桌面工作台与置顶小浮窗（如 python run.py --app hybrid --mode both），并告诉我下次双击哪个 .bat 启动及如何一键检查更新。
 ```
 
-
+</details>
 
 <a id="v4-highlights"></a>
-## 🆕 v4.0.1 发布亮点
+## 北洋工作台 4.0 功能
 
 **北洋工作台 4.0** 把这套工具从三端消息待办，升级成面向课程、任务、证据、交接和验收的本地个人工作台。
 
@@ -69,7 +74,7 @@
 
 ## ✨ 核心亮点
 
-| 维度 | 解决什么痛点 | v3.1 实现方式 |
+| 维度 | 解决什么痛点 | 实现方式 |
 | :--- | :--- | :--- |
 | 🧩 **三端融合 · 四形态任选** | 校园用微信 + QQ，实习与职场又多了企业微信，多头切换容易漏事 | 一仓全覆盖，自由切换 **`三端融合（默认推荐）`**、**`纯微信`**、**`独立 QQ`**、**`独立企业微信`**（`--app hybrid\|wechat\|qq\|wecom` 或双击对应 `.bat`） |
 | 🏢 **企业微信 3 路线合规只读** `v3.1 新增` | 管理员想实时自动同步，实习生/打工人没管理员权限又怕违规 | **路线 A**：官方 `WXBizMsgCrypt` 加密回调 + JSON Webhook 只读网关（`127.0.0.1:18796`）<br>**路线 B**：本地 `WXWork` 目录 / `wecom_drop/` 导出文件只读解析<br>**路线 C**：零管理员一键粘贴企微群通知提纯 + 可选只读 UIA 快照 |
@@ -193,7 +198,7 @@ flowchart LR
 ```powershell
 # 1. 克隆仓库并安装 Python 依赖（无需安装 C 编译器）
 git clone https://github.com/BACKt2049/course-workbench.git
-cd wechat-agent-bridge
+cd course-workbench
 pip install -r requirements.txt
 
 # 2. 编译内置 wechat-cli 本地解码服务（若仅用 QQ 或企业微信模式可跳过此步）
@@ -201,7 +206,7 @@ cd third_party\wechat-cli
 npm install && npm run build
 cd ..\..
 
-# 3. 启动 v3.1 微信 + QQ + 企业微信三端融合工作台 + 置顶小浮窗
+# 3. 启动微信 + QQ + 企业微信三端融合工作台 + 置顶小浮窗
 python run.py --app hybrid --mode both
 ```
 
@@ -239,7 +244,7 @@ python -m unittest discover -s tests -p "test_*.py" -v
 
 ```bash
 git clone https://github.com/BACKt2049/course-workbench.git
-cd wechat-agent-bridge
+cd course-workbench
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt

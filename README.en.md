@@ -1,48 +1,51 @@
 <div align="center">
 
-# Beiyang Workbench 4.0 — WeChat + QQ + WeCom 3-in-1 Local AI To-Do Studio
+# Beiyang Workbench · 北洋工作台
 
-**Never miss a deadline buried in WeChat, QQ, or WeCom (Enterprise WeChat) groups again.**
-100% open-source, local-first Windows **WeChat + QQ + WeCom 3-in-1** to-do desktop studio & AI bridge
+**Follow through on the promises you make in chat.**
 
-<p>
-  <a href="https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.5"><img src="https://img.shields.io/badge/release-v4.0.5-10b981?style=flat-square" alt="Release v4.0.5" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-38bdf8?style=flat-square" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/OS-Windows%2010%2F11%20%7C%20macOS%20(Apple%20Silicon)-0078d4?style=flat-square" alt="Windows 10/11 & macOS Apple Silicon" />
-  <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square" alt="Python 3.10+" />
-  <img src="https://img.shields.io/badge/Mode-Hybrid%20%7C%20WeChat%20%7C%20QQ%20%7C%20WeCom-2563eb?style=flat-square" alt="3-in-1 Hybrid WeChat QQ WeCom" />
-  <img src="https://img.shields.io/badge/UI-PySide6%20%C2%B7%207%20Skins-8b5cf6?style=flat-square" alt="PySide6 7 Skins" />
-  <img src="https://img.shields.io/badge/Updater-GitHub%20One--Click-f59e0b?style=flat-square" alt="GitHub Auto Updater" />
-</p>
+Find tasks in WeChat, QQ and WeCom, plan around classes, and keep a record of what you delivered.
 
-[📖 **Manual Setup Guide**](docs/MANUAL_SETUP_GUIDE.en.md) · [🤖 **Cross-PC AI Agent Prompts**](docs/AGENT_DEPLOY_PROMPTS.en.md) · [🐧 **QQ Community Group**](#-qq-community-group) · [🎬 **Watch Promo Video**](https://shisisishi.github.io/wechat-agent-bridge/) · [✨ v4.0 Highlights](#v4-highlights) · [🔄 One-Click Updater](#-built-in-github-update-checker--safe-updater) · [🛠️ DIY Map](#-modular-diy-guide) · [中文文档](README.md)
+[**▶ Try the demo**](https://backt2049.github.io/course-workbench/) · [Download for Windows x64](https://github.com/BACKt2049/course-workbench/releases/download/v4.0.5.1/BeiyangWorkbench-4.0.5.1-win-x64-Setup.exe) · [Setup guide](docs/MANUAL_SETUP_GUIDE.en.md) · [中文](README.md)
+
+[![Try the interactive demo. Compare a message with its proposed task and confirm the deadline.](docs/assets/workbench-demo.png)](https://backt2049.github.io/course-workbench/)
 
 </div>
 
-> **v4.0.5 is released!** [Download the Windows installer](https://github.com/BACKt2049/course-workbench/releases/download/v4.0.5/BeiyangWorkbench-4.0.5-win-x64-Setup.exe) · [Release notes](https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.5) · Automatic WeChat patrols and manual rescans both prioritize the last 3 hours. Run the installer in the existing installation folder to upgrade.
->
-> Choose conversations per account under **来源与规则**. The initial selection is empty. History requires an explicit date range. [Preview the dashboard](docs/assets/beiyang4_today.png) and [review a handoff](docs/assets/beiyang4_handoff.png). Chat adapters are read-only. Review and send the prefilled Codex prompt yourself. Accepting a file and delivering it are separate steps.
+## Try the workflow
 
----
+“I’ll send you the sampling plan by 5 pm today.” Follow that promise from the inbox to the final handoff. The interactive examples use a Chinese interface.
 
-> 👋 **Welcome to v3.1 — WeChat + QQ + WeCom 3-in-1!**
-> Whether you're juggling dozens of WeChat and QQ campus/class groups or drowning in Enterprise WeChat (WeCom) project channels during work and internships, important deadlines get buried under "+1 / Received" replies fast. Built to stay **100% local, strictly read-only, and MIT open-source**, **v3.1** unifies **WeChat + QQ + WeCom** inside one repository — with 4 launch modes, **7 synchronized themes** (including **Peiyang Blue**), an always-on-top floating mini-widget, and a **built-in GitHub one-click safe updater**.
+| Live demo | What to try |
+| --- | --- |
+| [**01　Inbox →**](https://backt2049.github.io/course-workbench/) | Check the original message and deadline, accept a task or dismiss a group notice. |
+| [**02　Today →**](https://backt2049.github.io/course-workbench/today.html) | Reserve a 30-minute slot, reschedule, complete the task and undo completion. |
+| [**03　AI handoff →**](https://backt2049.github.io/course-workbench/handoff.html) | Inspect what can be shared, delegate or withdraw, edit a draft and record delivery separately. **Development preview**. |
 
----
+The demos use fictional messages and prepared drafts. They need no login, read no chats, call no models and send no messages. Use the same tab to carry accepted tasks into Today. Reset the examples in the footer. To run offline, download the repository and open [`docs/demos/index.html`](docs/demos/index.html).
 
-## 🧭 Quick Entry (Pick Your Preferred Setup Style)
+## Install and upgrade
+
+- **[v4.0.5.1 release and checksums](https://github.com/BACKt2049/course-workbench/releases/tag/v4.0.5.1)** · WeChat prioritizes conversations you participated in and direct chats from the last three hours, while reserving time for group notices. Keep your existing installation and data directories when upgrading.
+- **First run** · Select conversations per account under **来源与规则**. An empty selection collects nothing. Chat access is read-only. Check what you share before enabling a cloud model.
+- **Demo scope** · The web examples simplify message review and scheduling. Background drafting is a development preview outside v4.0.5.1. In the release, [preview the handoff](docs/assets/beiyang4_handoff.png) and send it yourself. Reviewing a draft and confirming delivery are separate actions.
+
+[Desktop](docs/assets/beiyang4_today.png) · [Weekly view](docs/assets/beiyang4_week.png) · [Demo source](docs/demos/) · [MIT license](LICENSE)
+
+## Setup options
 
 | How You Prefer to Install | Direct Link | Effort |
 | :--- | :--- | :--- |
 | 📖 **Manual step-by-step setup (no AI coding tool needed)** | 👉 [**Manual Setup & Usage Guide (English)**](docs/MANUAL_SETUP_GUIDE.en.md) · [中文保姆级指引](docs/MANUAL_SETUP_GUIDE.md)<br>Covers Python, Ollama / DeepSeek API, WeChat / QQ / all 3 WeCom pathways & FAQ | ~5 minutes |
 | 🤖 **Deploying on another PC with an AI Coding Agent?** | 👉 [**Cross-PC AI Agent Deploy Prompts (6 Ready-Made Scenarios)**](docs/AGENT_DEPLOY_PROMPTS.en.md) · [中文提示词](docs/AGENT_DEPLOY_PROMPTS.md)<br>Works with Claude Code, Cursor, Codex, Antigravity, Windsurf, Cline & OpenClaw | Copy-paste once |
 
-### 🤖 Deploying on Another PC? Copy This Prompt to Any AI Agent
+<details>
+<summary>Deploying on a new PC with an AI assistant</summary>
 
 Paste the block below straight into **Claude Code / Cursor / Codex / Antigravity / Windsurf / Cline / OpenClaw** on the target Windows PC (see [`docs/AGENT_DEPLOY_PROMPTS.en.md`](docs/AGENT_DEPLOY_PROMPTS.en.md) for all 6 scenarios, and [`AGENTS.md`](AGENTS.md) for the repo-root Agent runbook):
 
 ```text
-Please automatically deploy and verify `wechat-agent-bridge` (WeChat + QQ + WeCom 3-in-1 local AI To-Do Desktop Studio) on this Windows PC:
+Please automatically deploy and verify `course-workbench` (WeChat + QQ + WeCom 3-in-1 local AI To-Do Desktop Studio) on this Windows PC:
 1. Check Windows, Python 3.10+, Git, pip (plus optional Node.js 18+ and Ollama), clone https://github.com/BACKt2049/course-workbench.git, and read AGENTS.md first.
 2. Create an isolated `.venv` and install `requirements.txt`; if WeChat 4.x local decoding is needed and Node.js 18+ is installed, build `third_party\wechat-cli`.
 3. Run `.venv\Scripts\python.exe run.py --detect` strictly read-only to inspect local WeChat 4.x, QQNT, WeCom, and Ollama status (never log into accounts, inject into processes, or modify live databases).
@@ -50,6 +53,8 @@ Please automatically deploy and verify `wechat-agent-bridge` (WeChat + QQ + WeCo
 5. Configure read-only settings safely (never commit secrets or print raw API keys), then run `$env:QT_QPA_PLATFORM="offscreen"; python -m unittest discover -s tests -p "test_*.py"` to verify tests pass.
 6. Launch the desktop studio + floating widget (`python run.py --app hybrid --mode both`) and give me a short summary with which `.bat` launcher to use next time and how to run one-click updates.
 ```
+
+</details>
 
 ---
 
@@ -69,7 +74,7 @@ https://github.com/user-attachments/assets/7730e0b4-52b3-4a2e-9af7-6ffc2c8d52cc
 ---
 
 <a id="v4-highlights"></a>
-## 🆕 v4.0.1 Release Highlights
+## Version 4.0 highlights
 
 **Beiyang Workbench 4.0** turns the three-platform to-do bridge into a local workspace for courses, tasks, evidence, handoffs and review.
 
@@ -86,7 +91,7 @@ https://github.com/user-attachments/assets/7730e0b4-52b3-4a2e-9af7-6ffc2c8d52cc
 
 ## ✨ Highlights
 
-| Area | Pain Point Solved | How v3.1 Solves It |
+| Area | Pain Point Solved | How it works |
 | :--- | :--- | :--- |
 | 🧩 **3-in-1 · 4 Launch Modes** | Juggling campus WeChat/QQ plus workplace WeCom groups | Switch freely across **3-in-1 Hybrid (default)**, **WeChat-Only**, **QQ-Only**, and **WeCom-Only** (`--app hybrid\|wechat\|qq\|wecom` or double-click the matching `.bat`) |
 | 🏢 **3 Compliant WeCom Pathways** `New in v3.1` | Admins want real-time sync; interns/employees lack admin rights | **Path A**: Official `WXBizMsgCrypt` callback + JSON Webhook read-only gateway (`127.0.0.1:18796`)<br>**Path B**: Local `WXWork` discovery & `wecom_drop/` export folder reader<br>**Path C**: Zero-admin clipboard paste extraction + optional read-only UIA snapshot |
@@ -179,7 +184,7 @@ flowchart LR
 ```powershell
 # 1. Clone and install pure-wheel Python dependencies (zero C compiler required)
 git clone https://github.com/BACKt2049/course-workbench.git
-cd wechat-agent-bridge
+cd course-workbench
 pip install -r requirements.txt
 
 # 2. Build bundled wechat-cli local reader (skip if using QQ-only or WeCom-only mode)
@@ -206,7 +211,7 @@ Addressing [Issue #2](https://github.com/BACKt2049/course-workbench/issues/2), *
 
 ```bash
 git clone https://github.com/BACKt2049/course-workbench.git
-cd wechat-agent-bridge
+cd course-workbench
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
