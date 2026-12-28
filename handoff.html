@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="试一次委托和验收。初稿交回后，由你决定是否采用，以及何时交付。 北洋工作台互动演示，全部使用虚构数据。">
+  <meta name="referrer" content="no-referrer">
+  <title>AI 交接 · 北洋工作台互动演示</title>
+  <link rel="icon" href="mark.svg">
+  <link rel="stylesheet" href="demo.css">
+  <script defer src="demo.js"></script>
+  <script defer src="handoff.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <a class="brand" href="index.html"><img src="mark.svg" width="31" height="31" alt="">北洋工作台</a>
+      <nav aria-label="演示场景">
+        <a href="index.html">消息识别</a>
+        <a href="today.html">今日工作台</a>
+        <a href="handoff.html" aria-current="page">AI 交接</a>
+      </nav>
+      <a class="repo" href="https://github.com/BACKt2049/course-workbench">GitHub <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="hero">
+      <span class="kicker"><b>03 / 03</b> 开发预览 · 未收录于 v4.0.5.1</span>
+      <h1>让 AI 帮你写第一稿</h1>
+      <p>试一次委托和验收。初稿交回后，由你决定是否采用，以及何时交付。</p>
+    </div>
+    <noscript>请启用 JavaScript 体验本地模拟交互。</noscript>
+    <div class="desk handoff">
+      <section id="list" aria-label="委托内容"></section>
+      <section id="detail" aria-label="模拟工作区"></section>
+    </div>
+    <div id="notice" role="status"></div>
+    <footer>
+      <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 8 3v7q0 6-8 10-8-4-8-10V5Z"/><path d="m8 12 3 3 5-6"/></svg>虚构数据 · 不读取聊天、不调用模型、不发送消息</span>
+      <button id="reset" type="button">↺ 重置全部演示</button>
+    </footer>
+  </main>
+</body>
+</html>
